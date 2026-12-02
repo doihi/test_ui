@@ -2973,6 +2973,7 @@ end))
 --// Animations \\--
 local TransparencyCache = {}
 local ActiveTabTweens = setmetatable({}, { __mode = "k" })
+local TAB_ICON_IDLE_TRANSPARENCY = 0.5
 local SUBTAB_BAR_HEIGHT = 32
 local SUBTAB_IDLE_TRANSPARENCY = 0.4
 local SUBTAB_ICON_SIZE = 16
@@ -15611,8 +15612,8 @@ function Library:CreateWindow(WindowInfo)
     local TabStripHeight = 40 + TabButtonsStyle.Padding * 2
     local TitlePanelHeight = 48
     local PanelGap = 6
-    local PanelTransparency = typeof(WindowInfo.PanelTransparency) == "number"
-        and math.clamp(WindowInfo.PanelTransparency, 0, 1) or 0.9
+    --// すべてのパネル背景は透明度90%で統一
+    local PanelTransparency = 0.9
     WindowInfo.SnapDistance = math.max(0, WindowInfo.SnapDistance)
     WindowInfo.SnapMargin = math.max(0, WindowInfo.SnapMargin)
 
@@ -15711,7 +15712,6 @@ function Library:CreateWindow(WindowInfo)
 
     --// Shared tab selection box + indicator centering (measured from the actual icon) \\--
     local TabSelectBox
-    local TabSelectBoxStroke
     local TabSelectBoxGlow
     local TabSelectBoxTab
     local TabSelectBoxTween
@@ -15745,11 +15745,6 @@ function Library:CreateWindow(WindowInfo)
         if TabSelectBox then
             SafeTweenCreate(TabSelectBox, Library.TweenInfo, {
                 BackgroundTransparency = 1,
-            }):Play()
-        end
-        if TabSelectBoxStroke then
-            SafeTweenCreate(TabSelectBoxStroke, Library.TweenInfo, {
-                Transparency = 1,
             }):Play()
         end
         if TabSelectBoxGlow then
@@ -15790,13 +15785,6 @@ function Library:CreateWindow(WindowInfo)
                 Rotation = 90,
                 Parent = TabSelectBox,
             })
-            TabSelectBoxStroke = New("UIStroke", {
-                Color = "AccentColor",
-                Transparency = 1,
-                Visible = false,
-                Parent = TabSelectBox,
-            })
-            Library:AddToRegistry(TabSelectBoxStroke, { Color = "AccentColor" })
         end
 
         if TabSelectBoxTween then
@@ -15834,19 +15822,6 @@ function Library:CreateWindow(WindowInfo)
                 CornerRadius = UDim.new(0, TabButtonsStyle.CornerRadius),
                 Parent = TabSelectBoxGlow,
             })
-            --// Tight outward fade: 4 thin strokes, ~4px total spread
-            local GlowSteps = 4
-            for i = 1, GlowSteps do
-                local T = i / GlowSteps  -- 0..1
-                local GlowStroke = New("UIStroke", {
-                    Color = "AccentColor",
-                    Thickness = i,  -- 1,2,3,4
-                    Transparency = 0.3 + T * 0.6,  -- 0.3..0.9
-                    ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
-                    Parent = TabSelectBoxGlow,
-                })
-                Library:AddToRegistry(GlowStroke, { Color = "AccentColor" })
-            end
         end
         TabSelectBoxGlow.ZIndex = TabSelectBox.ZIndex - 1
         TabSelectBoxGlow.Parent = Holder
@@ -15856,12 +15831,6 @@ function Library:CreateWindow(WindowInfo)
         SafeTweenCreate(TabSelectBox, Library.TweenInfo, {
             BackgroundTransparency = 0.9,
         }):Play()
-        if TabSelectBoxStroke then
-            TabSelectBoxStroke.Visible = false
-            SafeTweenCreate(TabSelectBoxStroke, Library.TweenInfo, {
-                Transparency = 1,
-            }):Play()
-        end
 
         if Instant or not StartPos then
             TabSelectBox.Position = Pos
@@ -15986,7 +15955,8 @@ function Library:CreateWindow(WindowInfo)
             Name = "TabPanelBorder",
             AnchorPoint = Vector2.new(0.5, 1),
             BackgroundColor3 = "DarkColor",
-            BackgroundTransparency = 0.82,
+            --// アイコンパネルの色を他のパネルと同じにするため、背後を暗くしない
+            BackgroundTransparency = 1,
             Position = UDim2.new(0.5, 0, 1, -5),
             Size = UDim2.fromOffset(5 * 56 + 4 * TabButtonsStyle.Gap + TabButtonsStyle.Padding * 2 + 2, TabStripHeight + 2),
             ZIndex = 1,
@@ -16000,9 +15970,10 @@ function Library:CreateWindow(WindowInfo)
         TabPanel = New("Frame", {
             Name = "TabPanel",
             AnchorPoint = Vector2.new(0.5, 1),
-            BackgroundColor3 = "SecondaryAccentColor",
-            --// Bottom tab strip is intentionally more translucent than the other panels.
-            BackgroundTransparency = math.clamp(PanelTransparency + 0.22, 0, 1),
+            BackgroundColor3 = function()
+                return Library:GetBetterColor(Library.Scheme.BackgroundColor, -1)
+            end,
+            BackgroundTransparency = PanelTransparency,
             Position = UDim2.new(0.5, 0, 1, -6),
             Size = UDim2.fromOffset(5 * 56 + 4 * TabButtonsStyle.Gap + TabButtonsStyle.Padding * 2, TabStripHeight),
             ZIndex = 2,
@@ -16012,18 +15983,7 @@ function Library:CreateWindow(WindowInfo)
             CornerRadius = UDim.new(1, 0),
             Parent = TabPanel,
         }))
-        New("UIGradient", {
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(150, 170, 220)),
-            }),
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.55),
-                NumberSequenceKeypoint.new(1, 0.9),
-            }),
-            Rotation = 90,
-            Parent = TabPanel,
-        })
+        ApplyGlassGradient(TabPanel)
         ApplyGlassSweep(TabPanel, UDim.new(1, 0), 5.1)
 
         --// [liquid-glass] specular rim: one hairline stroke that follows the
@@ -18693,8 +18653,7 @@ function Library:CreateWindow(WindowInfo)
         Value = math.clamp(Value, 0, 1)
         TitlePanel.BackgroundTransparency = Value
         ContentPanel.BackgroundTransparency = Value
-        --// Keep the bottom tab strip slightly more translucent.
-        TabPanel.BackgroundTransparency = math.clamp(Value + 0.22, 0, 1)
+        TabPanel.BackgroundTransparency = Value
     end
 
     function Window:ShowTabInfo(Name, Description)
@@ -18853,8 +18812,8 @@ function Library:CreateWindow(WindowInfo)
                 TabIcon = New("ImageLabel", {
                     AnchorPoint = Vector2.new(0.5, 0.5),
                     BackgroundTransparency = 1,
-                    ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
-                    ImageTransparency = 0.35,
+                    ImageColor3 = "WhiteColor",
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     Position = UDim2.fromScale(0.5, 0.5),
                     ScaleType = Enum.ScaleType.Fit,
                     Size = UDim2.fromOffset(20, 20),
@@ -20246,10 +20205,10 @@ function Library:CreateWindow(WindowInfo)
                     AnchorPoint = Vector2.new(0, 0.5),
                     BackgroundTransparency = 1,
                     Image = SubIcon.Url,
-                    ImageColor3 = SubIcon.Custom and "WhiteColor" or "FontColor",
+                    ImageColor3 = "WhiteColor",
                     ImageRectOffset = SubIcon.ImageRectOffset,
                     ImageRectSize = SubIcon.ImageRectSize,
-                    ImageTransparency = SUBTAB_IDLE_TRANSPARENCY,
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     Position = UDim2.new(0, SUBTAB_SIDEBAR_INDENT, 0.5, 0),
                     ScaleType = Enum.ScaleType.Fit,
                     Size = UDim2.fromOffset(14, 14),
@@ -20294,7 +20253,7 @@ function Library:CreateWindow(WindowInfo)
 
                 if EntryIcon then
                     SafeTweenCreate(EntryIcon, Library.TweenInfo, {
-                        ImageTransparency = Handle.Active and 0 or SUBTAB_IDLE_TRANSPARENCY,
+                        ImageTransparency = Handle.Active and 0 or TAB_ICON_IDLE_TRANSPARENCY,
                     }):Play()
                 end
             end
@@ -20684,12 +20643,6 @@ function Library:CreateWindow(WindowInfo)
                     Parent = Chip,
                 })
             )
-            local ButtonStroke = New("UIStroke", {
-                Color = "OutlineColor",
-                Transparency = 1,
-                Parent = Chip,
-            })
-
             --// Icon and label flow inside their own frame, so nothing else in the
             --// chip is swept into the row by the list layout
             local ButtonContent = New("Frame", {
@@ -20709,10 +20662,10 @@ function Library:CreateWindow(WindowInfo)
             if SubIcon then
                 ButtonIcon = New("ImageLabel", {
                     Image = SubIcon.Url,
-                    ImageColor3 = SubIcon.Custom and "WhiteColor" or "AccentColor",
+                    ImageColor3 = "WhiteColor",
                     ImageRectOffset = SubIcon.ImageRectOffset,
                     ImageRectSize = SubIcon.ImageRectSize,
-                    ImageTransparency = SUBTAB_IDLE_TRANSPARENCY,
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     ScaleType = Enum.ScaleType.Fit,
                     Size = UDim2.fromOffset(SUBTAB_ICON_SIZE, SUBTAB_ICON_SIZE),
                     Parent = ButtonContent,
@@ -20844,9 +20797,6 @@ function Library:CreateWindow(WindowInfo)
                 SafeTweenCreate(Chip, Library.TweenInfo, {
                     BackgroundTransparency = Hovering and 0.45 or 1,
                 }):Play()
-                SafeTweenCreate(ButtonStroke, Library.TweenInfo, {
-                    Transparency = Hovering and 0.7 or 1,
-                }):Play()
                 for Index, Shadow in ButtonShadows do
                     SafeTweenCreate(Shadow, Library.TweenInfo, {
                         BackgroundTransparency = Hovering and SUBTAB_SHADOW_TRANSPARENCY[Index] + 0.2 or 1,
@@ -20857,7 +20807,7 @@ function Library:CreateWindow(WindowInfo)
                 }):Play()
                 if ButtonIcon then
                     SafeTweenCreate(ButtonIcon, Library.TweenInfo, {
-                        ImageTransparency = Hovering and 0.1 or SUBTAB_IDLE_TRANSPARENCY,
+                        ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     }):Play()
                 end
             end
@@ -20876,9 +20826,6 @@ function Library:CreateWindow(WindowInfo)
 
                 SafeTweenCreate(Chip, Library.TweenInfo, {
                     BackgroundTransparency = 0.35,
-                }):Play()
-                SafeTweenCreate(ButtonStroke, Library.TweenInfo, {
-                    Transparency = 0.25,
                 }):Play()
                 for Index, Shadow in ButtonShadows do
                     SafeTweenCreate(Shadow, Library.TweenInfo, {
@@ -20916,9 +20863,6 @@ function Library:CreateWindow(WindowInfo)
                 SafeTweenCreate(Chip, Library.TweenInfo, {
                     BackgroundTransparency = 1,
                 }):Play()
-                SafeTweenCreate(ButtonStroke, Library.TweenInfo, {
-                    Transparency = 1,
-                }):Play()
                 for _, Shadow in ButtonShadows do
                     SafeTweenCreate(Shadow, Library.TweenInfo, {
                         BackgroundTransparency = 1,
@@ -20929,7 +20873,7 @@ function Library:CreateWindow(WindowInfo)
                 }):Play()
                 if ButtonIcon then
                     SafeTweenCreate(ButtonIcon, Library.TweenInfo, {
-                        ImageTransparency = SUBTAB_IDLE_TRANSPARENCY,
+                        ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     }):Play()
                 end
 
@@ -21055,7 +20999,7 @@ function Library:CreateWindow(WindowInfo)
             }):Play()
             if TabIcon then
                 SafeTweenCreate(TabIcon, Library.TweenInfo, {
-                    ImageTransparency = Hovering and 0.25 or 0.35,
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                 }):Play()
             end
         end
@@ -21070,7 +21014,7 @@ function Library:CreateWindow(WindowInfo)
             end
 
             SafeTweenCreate(TabButton, Library.TweenInfo, {
-                BackgroundTransparency = 0.78,
+                BackgroundTransparency = 0.9,
             }):Play()
             if TabIndicator then
                 SafeTweenCreate(TabIndicator, Library.TweenInfo, {
@@ -21080,9 +21024,22 @@ function Library:CreateWindow(WindowInfo)
             SafeTweenCreate(TabLabel, Library.TweenInfo, {
                 TextTransparency = 0,
             }):Play()
+            --// 開いているタブにはUIStrokeを使わない
+            for _, Stroke in TabButton:GetChildren() do
+                if Stroke:IsA("UIStroke") then
+                    Stroke:Destroy()
+                end
+            end
             if TabIcon then
+                --// UIStrokeは付けず、アイコン自体を真っ白にする
+                for _, Stroke in TabIcon:GetChildren() do
+                    if Stroke:IsA("UIStroke") then
+                        Stroke:Destroy()
+                    end
+                end
+                TabIcon.ImageColor3 = Color3.new(1, 1, 1)
                 SafeTweenCreate(TabIcon, Library.TweenInfo, {
-                    ImageTransparency = 0.1,
+                    ImageTransparency = 0,
                 }):Play()
                 if Tab._IconSpinTween then
                     StopTween(Tab._IconSpinTween)
@@ -21131,7 +21088,7 @@ function Library:CreateWindow(WindowInfo)
 
             if TabIcon then
                 SafeTweenCreate(TabIcon, Library.TweenInfo, {
-                    ImageTransparency = 0.35,
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                 }):Play()
                 if Tab._IconSpinTween then
                     StopTween(Tab._IconSpinTween)
@@ -21366,8 +21323,8 @@ function Library:CreateWindow(WindowInfo)
                 TabIcon = New("ImageLabel", {
                     AnchorPoint = Vector2.new(0.5, 0.5),
                     BackgroundTransparency = 1,
-                    ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
-                    ImageTransparency = 0.35,
+                    ImageColor3 = "WhiteColor",
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     Position = UDim2.fromScale(0.5, 0.5),
                     ScaleType = Enum.ScaleType.Fit,
                     Size = UDim2.fromOffset(20, 20),
@@ -21583,7 +21540,7 @@ function Library:CreateWindow(WindowInfo)
             }):Play()
             if TabIcon then
                 SafeTweenCreate(TabIcon, Library.TweenInfo, {
-                    ImageTransparency = Hovering and 0.25 or 0.35,
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                 }):Play()
             end
         end
@@ -21598,7 +21555,7 @@ function Library:CreateWindow(WindowInfo)
             end
 
             SafeTweenCreate(TabButton, Library.TweenInfo, {
-                BackgroundTransparency = 0.78,
+                BackgroundTransparency = 0.9,
             }):Play()
 
             if TabIndicator then
@@ -21611,9 +21568,23 @@ function Library:CreateWindow(WindowInfo)
                 TextTransparency = 0,
             }):Play()
 
+            --// 開いているタブにはUIStrokeを使わない
+            for _, Stroke in TabButton:GetChildren() do
+                if Stroke:IsA("UIStroke") then
+                    Stroke:Destroy()
+                end
+            end
+
             if TabIcon then
+                --// UIStrokeは付けず、アイコン自体を真っ白にする
+                for _, Stroke in TabIcon:GetChildren() do
+                    if Stroke:IsA("UIStroke") then
+                        Stroke:Destroy()
+                    end
+                end
+                TabIcon.ImageColor3 = Color3.new(1, 1, 1)
                 SafeTweenCreate(TabIcon, Library.TweenInfo, {
-                    ImageTransparency = 0.1,
+                    ImageTransparency = 0,
                 }):Play()
                 if Tab._IconSpinTween then
                     StopTween(Tab._IconSpinTween)
@@ -21663,7 +21634,7 @@ function Library:CreateWindow(WindowInfo)
 
             if TabIcon then
                 SafeTweenCreate(TabIcon, Library.TweenInfo, {
-                    ImageTransparency = 0.35,
+                    ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                 }):Play()
                 if Tab._IconSpinTween then
                     StopTween(Tab._IconSpinTween)
