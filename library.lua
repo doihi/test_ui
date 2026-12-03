@@ -16865,10 +16865,9 @@ function Library:CreateWindow(WindowInfo)
         --// Bottom Bar \\--
         BottomBackground = New("Frame", {
             AnchorPoint = Vector2.new(0, 1),
-            BackgroundColor3 = function()
-                return Library:GetBetterColor(Library.Scheme.BackgroundColor, 4)
-            end,
-            BackgroundTransparency = 0.35,
+            --// フッター帯は他のパネルと同色に統一: 専用色を敷かず透明にし、
+            --// 下のコンテンツパネルの色をそのまま透過させる。
+            BackgroundTransparency = 1,
             Position = UDim2.fromScale(0, 1),
             Size = UDim2.new(1, 0, 0, 20 + WindowInfo.CornerRadius),
             Parent = ContentPanel
