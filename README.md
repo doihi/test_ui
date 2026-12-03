@@ -1,4 +1,4 @@
-# test_ui_sample — doihi/test_ui `library.lua` サンプル
+# test_ui_sample 
 
 Roblox 用 UI ライブラリ **[doihi/test_ui](https://github.com/doihi/test_ui)** の
 `library.lua`(**Liquid Glass edition**。Obsidian 系をベースにした `Library.*` API)を使う最小サンプルです。
@@ -121,7 +121,7 @@ loadstring(readfile("test_ui_sample/sample.lua"))()
 
 要素の `SetValue`, `OnChanged`, `Update`, `Disabled`, `Visible`, `SetText` などで実行時更新できます。
 
-## 見た目(Liquid Glass; `library.lua` から抽出)
+## 見た目(Liquid Glass)
 
 - **構成**: 透明な論理ルート + **3つの独立したパネル**: タイトル(48px) / コンテンツ / 下部アイコンタブの丸ピル(52px)。隙間 6px
 - **パネル**: 角丸 `CornerRadius`(既定16、最大20、タブピルは完全丸)、**90% 透明ガラス**(`PanelTransparency=0.9`)、
