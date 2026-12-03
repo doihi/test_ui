@@ -490,8 +490,8 @@ local Templates = {
         --// Glow \\--
         Glow = false,
 
-        --// Soft drop shadow behind the window — on by default: glass floats
-        Shadow = true,
+        --// Soft drop shadow behind the window — OFF by default; opt in with Shadow = true
+        Shadow = false,
         ShadowTransparency = 0.5,
         ShadowSize = 26,
         ShadowOffset = Vector2.new(0, 6),
@@ -15666,7 +15666,7 @@ function Library:CreateWindow(WindowInfo)
     local ShadowTargets = {}
     local ShadowRenderStep
     local ShadowConfig = {
-        Enabled = WindowInfo.Shadow ~= false,
+        Enabled = WindowInfo.Shadow == true,
         Transparency = typeof(WindowInfo.ShadowTransparency) == "number" and WindowInfo.ShadowTransparency or 0.55,
         Size = typeof(WindowInfo.ShadowSize) == "number" and WindowInfo.ShadowSize or 22,
         Offset = typeof(WindowInfo.ShadowOffset) == "Vector2" and WindowInfo.ShadowOffset or Vector2.new(0, 6),
@@ -22702,8 +22702,8 @@ function Library:CreateWindow(WindowInfo)
         Window:SetGlow(true)
     end
 
-    --// Soft shadow is on by default (low-risk polish). Disable with Shadow = false.
-    if WindowInfo.Shadow ~= false then
+    --// Soft shadow is OFF by default; enable with Shadow = true.
+    if WindowInfo.Shadow == true then
         Window:SetShadow(true, {
             Transparency = WindowInfo.ShadowTransparency,
             Size = WindowInfo.ShadowSize,
