@@ -16,6 +16,7 @@ local UserInputService: UserInputService = cloneref(game:GetService("UserInputSe
 local TextService: TextService = cloneref(game:GetService("TextService"))
 local Teams: Teams = cloneref(game:GetService("Teams"))
 local TweenService: TweenService = cloneref(game:GetService("TweenService"))
+local Lighting = cloneref(game:GetService("Lighting"))
 local function SafeTweenCreate(Object, TweenInfo, Properties)
     if typeof(Object) == "Instance" then
         return TweenService:Create(Object, TweenInfo, Properties)
@@ -489,6 +490,14 @@ local Templates = {
 
         --// Glow \\--
         Glow = false,
+
+        --// Frosted inner layer on the three panels (blur INSIDE panels only).
+        --// Roblox GUI has no per-panel backdrop blur; this adds a scoped frosted
+        --// veil. ON by default; opt out with PanelBlur = false. See Window:SetPanelBlur.
+        PanelBlur = true,
+        PanelBlurStrength = 0.55,
+        PanelBlurTint = nil,
+        PanelBlurTexture = nil,
 
         --// Soft drop shadow behind the window — OFF by default; opt in with Shadow = true
         Shadow = false,
@@ -16008,6 +16017,84 @@ function Library:CreateWindow(WindowInfo)
         AddPanelOutline(ContentPanel, 0)
         AddPanelOutline(TabPanel, 10)
 
+        --// [liquid-glass] optional frosted inner blur, scoped to the three panels only.
+        --// Roblox GUI has no per-panel backdrop blur; we add a clipped inner veil
+        --// on top of the panel background but underneath all content.
+        local PanelBlurLayers = {}
+        local function EnsurePanelBlur(Panel, CornerRadius)
+            if not Panel then return nil end
+            local existing = Panel:FindFirstChild("PanelBlur")
+            if existing then return existing end
+            local veil = New("Frame", {
+                Name = "PanelBlur",
+                BackgroundTransparency = 1,   -- configured by SetPanelBlur
+                BackgroundColor3 = "MainColor",
+                Size = UDim2.fromScale(1, 1),
+                Position = UDim2.fromScale(0, 0),
+                AnchorPoint = Vector2.new(0, 0),
+                ClipsDescendants = true,
+                Active = false,
+                Visible = false,
+                ZIndex = 0,                    -- below content; panel itself draws background
+                Parent = Panel,
+            })
+            New("UICorner", { CornerRadius = CornerRadius or UDim.new(0, WindowInfo.CornerRadius), Parent = veil })
+            table.insert(PanelBlurLayers, veil)
+            return veil
+        end
+
+        EnsurePanelBlur(TitlePanel, UDim.new(0, WindowInfo.CornerRadius))
+        EnsurePanelBlur(ContentPanel, UDim.new(0, WindowInfo.CornerRadius))
+        EnsurePanelBlur(TabPanel, UDim.new(1, 0))
+
+        --// Keep veils at the back: re-parent first child ordering by lowering ZIndex.
+        local function PanelBlurSetEnabled(Enabled, Options)
+            Options = Options or {}
+            local strength = math.clamp(tonumber(Options.Strength) or WindowInfo.PanelBlurStrength or 0.55, 0, 1)
+            local tint = Options.Tint or WindowInfo.PanelBlurTint
+            local texture = Options.Texture or WindowInfo.PanelBlurTexture
+
+            for _, veil in PanelBlurLayers do
+                if Enabled then
+                    if typeof(tint) == "Color3" then veil.BackgroundColor3 = tint end
+                    --// frosted veil opacity = "blur strength"; NOT real backdrop blur
+                    veil.BackgroundTransparency = 1 - strength
+                    veil.Visible = true
+                else
+                    veil.Visible = false
+                    veil.BackgroundTransparency = 1
+                end
+
+                --// optional blurred tile texture rendered inside the panel
+                local img = veil:FindFirstChild("PanelBlurTexture")
+                if texture and Enabled then
+                    if not img then
+                        img = New("ImageLabel", {
+                            Name = "PanelBlurTexture",
+                            BackgroundTransparency = 1,
+                            Size = UDim2.fromScale(1, 1),
+                            ScaleType = Enum.ScaleType.Tile,
+                            TileSize = UDim2.fromOffset(128, 128),
+                            ImageTransparency = 1 - strength,
+                            ZIndex = 0,
+                            Active = false,
+                            Parent = veil,
+                        })
+                        New("UICorner", { CornerRadius = veil:FindFirstChildOfClass("UICorner") and veil:FindFirstChildOfClass("UICorner").CornerRadius or UDim.new(0, WindowInfo.CornerRadius), Parent = img })
+                    end
+                    img.Image = tostring(texture)
+                    img.Visible = true
+                    img.ImageTransparency = 1 - strength
+                elseif img then
+                    img.Visible = false
+                end
+            end
+        end
+
+        --// methods are attached to Window after `local Window` (see below); expose internals
+        Library._PanelBlurSetEnabled = PanelBlurSetEnabled
+        Library._PanelBlurLayers = PanelBlurLayers
+
         --// Elements defined outside CreateWindow need this to overlay the window
         Library.MainFrame = MainFrame
         Library:RegisterBackgroundTarget(MainFrame)
@@ -17160,6 +17247,30 @@ function Library:CreateWindow(WindowInfo)
     local Window = {}
     local Fading = false
     local PendingToggle = nil
+
+    --// [liquid-glass] frosted inner blur, scoped to the three panels only.
+    function Window:SetPanelBlur(Enabled, Options)
+        Window.PanelBlurEnabled = Enabled == true
+        if Library._PanelBlurSetEnabled then
+            Library._PanelBlurSetEnabled(Enabled == true, Options)
+        end
+        return Window
+    end
+
+    function Window:SetScreenBlur(Enabled, Size)
+        local name = "ObsidianPanelBlur"
+        local existing = Lighting:FindFirstChild(name)
+        if Enabled == true then
+            if not existing then
+                existing = New("BlurEffect", { Name = name, Parent = Lighting })
+            end
+            existing.Enabled = true
+            existing.Size = math.clamp(tonumber(Size) or 8, 0, 56)
+        elseif existing then
+            existing:Destroy()
+        end
+        return Window
+    end
 
     local ShadowElements = {}
     local function ShadowExpandAndRotate(Inst)
@@ -22211,6 +22322,11 @@ function Library:CreateWindow(WindowInfo)
         --// When hiding, snapshot the original value ONCE, before any hide tween
         --// starts. Never re-cache a mid-tween value (that corrupted restores and
         --// left everything semi-transparent after re-show).
+        --// never fade our scoped PanelBlur veil; its opacity is owned by SetPanelBlur
+        if Desc.Name == "PanelBlur" or Desc.Name == "PanelBlurTexture" then
+            return
+        end
+
         local Hiding = not Library.Toggled
         for _, Prop in Properties do
             if Hiding then
@@ -22559,6 +22675,11 @@ function Library:CreateWindow(WindowInfo)
             return
         end
 
+        --// don't let the fade cache seize our scoped PanelBlur veil
+        if Desc.Name == "PanelBlur" or Desc.Name == "PanelBlurTexture" then
+            return
+        end
+
         local Props
         if Desc:IsA("ImageLabel") or Desc:IsA("ImageButton") then
             Props = ImageProperties
@@ -22700,6 +22821,15 @@ function Library:CreateWindow(WindowInfo)
     --// Glow stays opt-in: only build it when explicitly requested via config.
     if WindowInfo.Glow then
         Window:SetGlow(true)
+    end
+
+    --// Frosted inner blur on the three panels only; OFF by default.
+    if WindowInfo.PanelBlur == true then
+        Window:SetPanelBlur(true, {
+            Strength = WindowInfo.PanelBlurStrength,
+            Tint = WindowInfo.PanelBlurTint,
+            Texture = WindowInfo.PanelBlurTexture,
+        })
     end
 
     --// Soft shadow is OFF by default; enable with Shadow = true.
