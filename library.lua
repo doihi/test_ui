@@ -350,8 +350,9 @@ local Library = {
         --// so edges read on translucent panels, SF-style type (Gotham).
         BackgroundColor = Color3.fromRGB(14, 16, 22),
         MainColor = Color3.fromRGB(32, 36, 46),
-        AccentColor = Color3.fromRGB(125, 85, 255),
-        SecondaryAccentColor = Color3.fromRGB(180, 200, 255),
+        --// アクセントカラー: 真っ白に統一 (AccentColor + SecondaryAccentColor)
+        AccentColor = Color3.fromRGB(255, 255, 255),
+        SecondaryAccentColor = Color3.fromRGB(255, 255, 255),
         OutlineColor = Color3.fromRGB(62, 68, 84),
         FontColor = Color3.new(1, 1, 1),
         Font = Font.fromEnum(Enum.Font.Gotham),
@@ -22206,14 +22207,26 @@ function Library:CreateWindow(WindowInfo)
             Desc.BackgroundTransparency = 0.5
         end
 
+        --// When hiding, snapshot the original value ONCE, before any hide tween
+        --// starts. Never re-cache a mid-tween value (that corrupted restores and
+        --// left everything semi-transparent after re-show).
+        local Hiding = not Library.Toggled
         for _, Prop in Properties do
-            if not Library.Toggled then
+            if Hiding then
                 Cache[Prop] = Desc[Prop]
             end
 
-            if Cache[Prop] ~= nil and Cache[Prop] ~= 1 then
+            local Target = nil
+            if Hiding then
+                Target = 1
+            elseif Cache[Prop] ~= nil then
+                Target = Cache[Prop]
+            end
+
+            --// Restore exactly; no `~= 1` skip (a no-op restore to 1 is harmless).
+            if Target ~= nil then
                 SafeTweenCreate(Desc, Library.WindowAnimationInfo, {
-                    [Prop] = Library.Toggled and Cache[Prop] or 1,
+                    [Prop] = Target,
                 }):Play()
             end
         end
@@ -22358,11 +22371,14 @@ function Library:CreateWindow(WindowInfo)
             Fading = true
 
             if Library.Toggled then
-                EnterAnimation(MainFrame, true)
+                --// SHOW: make visible first, then restore every GuiObject to its
+                --// cached transparency in a single pass (no extra shim tweens).
+                MainFrame.Visible = true
                 FadeWindow(MainFrame, nil, 1)
             else
+                --// HIDE: snapshot + fade every GuiObject out exactly once; hide
+                --// after the fade. (No second FadeWindow at half-time.)
                 FadeWindow(MainFrame, nil, 1)
-                task.delay(FadeTime / 2, FadeWindow, MainFrame, nil, 1)
             end
 
             --// [liquid-glass] rotate off-axis slightly while visible: SheetTitle &
@@ -22386,7 +22402,8 @@ function Library:CreateWindow(WindowInfo)
             task.delay(FadeTime, function()
                 Fading = false
                 if not Library.Toggled then
-                    EnterAnimation(MainFrame, false)
+                    --// After the fade-out finished, actually hide the frame.
+                    MainFrame.Visible = false
                 end
                 if MiniFrame then
                     MiniFrame.Visible = Library.Toggled and Minimized
