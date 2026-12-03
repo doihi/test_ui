@@ -16,7 +16,6 @@ local UserInputService: UserInputService = cloneref(game:GetService("UserInputSe
 local TextService: TextService = cloneref(game:GetService("TextService"))
 local Teams: Teams = cloneref(game:GetService("Teams"))
 local TweenService: TweenService = cloneref(game:GetService("TweenService"))
-local Lighting = cloneref(game:GetService("Lighting"))
 local function SafeTweenCreate(Object, TweenInfo, Properties)
     if typeof(Object) == "Instance" then
         return TweenService:Create(Object, TweenInfo, Properties)
@@ -349,7 +348,7 @@ local Library = {
     Scheme = {
         --// Liquid Glass: cool deep tint for the glass body, brighter hairlines
         --// so edges read on translucent panels, SF-style type (Gotham).
-        BackgroundColor = Color3.fromRGB(14, 16, 22),
+        BackgroundColor = Color3.fromRGB(0, 0, 0),   -- 真っ黒
         MainColor = Color3.fromRGB(32, 36, 46),
         --// アクセントカラー: 真っ白に統一 (AccentColor + SecondaryAccentColor)
         AccentColor = Color3.fromRGB(255, 255, 255),
@@ -483,7 +482,7 @@ local Templates = {
         AutoMinimize = false,
 
         CornerRadius = 16,
-        PanelTransparency = 0.9,
+        PanelTransparency = 0.95,
         NotifySide = "Right",
         DisableNotificationBell = false,
         ShowCustomCursor = true,
@@ -15614,8 +15613,8 @@ function Library:CreateWindow(WindowInfo)
     local TabStripHeight = 40 + TabButtonsStyle.Padding * 2
     local TitlePanelHeight = 48
     local PanelGap = 6
-    --// すべてのパネル背景は透明度90%で統一
-    local PanelTransparency = 0.9
+    --// すべてのパネル背景は透明度95%で統一
+    local PanelTransparency = math.clamp(tonumber(WindowInfo.PanelTransparency) or 0.95, 0, 1)
     WindowInfo.SnapDistance = math.max(0, WindowInfo.SnapDistance)
     WindowInfo.SnapMargin = math.max(0, WindowInfo.SnapMargin)
 
@@ -17161,37 +17160,6 @@ function Library:CreateWindow(WindowInfo)
     local Window = {}
     local Fading = false
     local PendingToggle = nil
-
-    --// ============================================================ \\--
-    --// REAL blur. Roblox GUI has NO per-panel backdrop blur; the only blur
-    --// is `BlurEffect`, a screen-wide post-process on Lighting. There is no
-    --// way to scope blur to the inside of the three panels in stock Roblox,
-    --// and `OnTopOfCoreBlur` only controls GUI-vs-blur draw ORDER, not region.
-    --// SetPanelBlur is an honestly-named alias; it is NOT panel-inside-only.
-    --// ============================================================ \\--
-    local PANEL_BLUR_NAME = "ObsidianPanelBlur"
-
-    function Window:SetScreenBlur(Enabled, Size)
-        local existing = Lighting:FindFirstChild(PANEL_BLUR_NAME)
-        if Enabled == true then
-            if not existing then
-                existing = New("BlurEffect", { Name = PANEL_BLUR_NAME, Parent = Lighting })
-            end
-            existing.Enabled = true
-            existing.Size = math.clamp(tonumber(Size) or 8, 0, 56)  -- 0..56
-            Library.ScreenGui.OnTopOfCoreBlur = true                -- GUI drawn on top of blur; panels still see blurred world
-        elseif existing then
-            existing.Enabled = false
-            existing:Destroy()
-            Library.ScreenGui.OnTopOfCoreBlur = false
-        end
-        return Window
-    end
-
-    --// Real blur (screen-wide `BlurEffect`); NOT scoped to panel interiors.
-    function Window:SetPanelBlur(Enabled, Size)
-        return Window:SetScreenBlur(Enabled, Size)
-    end
 
 
     local ShadowElements = {}
@@ -24081,5 +24049,6 @@ end)()
 --// Return the library from the chunk as well, so `loadstring(...)()` yields it,
 --// in addition to publishing it as getgenv().Library (shared.Library on Roblox).
 return Library
+
 
 
