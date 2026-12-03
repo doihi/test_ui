@@ -8,8 +8,12 @@ local Library
 do
     local URL = "https://raw.githubusercontent.com/doihi/test_ui/main/library.lua"
     local Source = game:HttpGet(URL)
-    Library = loadstring(Source)()
-    -- ライブラリは同時に getgenv().Library も設定します
+
+    -- このライブラリはトップレベルで return しない (loadstring(Source)() は nil を返す)。
+    -- 読み込むと getgenv().Library を設定するので、そちらから取得する。
+    loadstring(Source)()
+    Library = (getgenv and getgenv().Library) or (shared and shared.Library)
+    assert(Library ~= nil, "library.lua の読み込みに失敗しました (URL/ネットワーク/HttpGet を確認)")
 end
 
 --// ---------- テーマ (任意。スキーム色を変えてから UpdateColorsUsingRegistry) ----------
