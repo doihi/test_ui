@@ -24026,3 +24026,7 @@ end
 getgenv().Library = Library
 return Library
 end)()
+
+--// Return the library from the chunk as well, so `loadstring(...)()` yields it,
+--// in addition to publishing it as getgenv().Library (shared.Library on Roblox).
+return Library
