@@ -21017,8 +21017,9 @@ function Library:CreateWindow(WindowInfo)
                 BackgroundTransparency = 0.9,
             }):Play()
             if TabIndicator then
+                --// 選択タブのインジケータ(横バー)を表示
                 SafeTweenCreate(TabIndicator, Library.TweenInfo, {
-                    BackgroundTransparency = 1,
+                    BackgroundTransparency = 0,
                 }):Play()
             end
             SafeTweenCreate(TabLabel, Library.TweenInfo, {
@@ -21559,8 +21560,9 @@ function Library:CreateWindow(WindowInfo)
             }):Play()
 
             if TabIndicator then
+                --// 選択タブのインジケータ(横バー)を表示
                 SafeTweenCreate(TabIndicator, Library.TweenInfo, {
-                    BackgroundTransparency = 1,
+                    BackgroundTransparency = 0,
                 }):Play()
             end
 
