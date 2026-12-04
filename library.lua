@@ -482,7 +482,7 @@ local Templates = {
         AutoMinimize = false,
 
         CornerRadius = 16,
-        PanelTransparency = 0.95,
+        PanelTransparency = 0.05,
         NotifySide = "Right",
         DisableNotificationBell = false,
         ShowCustomCursor = true,
@@ -15613,8 +15613,8 @@ function Library:CreateWindow(WindowInfo)
     local TabStripHeight = 40 + TabButtonsStyle.Padding * 2
     local TitlePanelHeight = 48
     local PanelGap = 6
-    --// すべてのパネル背景は透明度90%で統一
-    local PanelTransparency = math.clamp(tonumber(WindowInfo.PanelTransparency) or 0.90, 0, 1)
+    --// すべてのパネル背景は95%不透明で統一(透明度5%。黒背景が透けにくい)
+    local PanelTransparency = math.clamp(tonumber(WindowInfo.PanelTransparency) or 0.05, 0, 1)
     WindowInfo.SnapDistance = math.max(0, WindowInfo.SnapDistance)
     WindowInfo.SnapMargin = math.max(0, WindowInfo.SnapMargin)
 
@@ -18210,7 +18210,7 @@ function Library:CreateWindow(WindowInfo)
         TransparentGUI = Enabled == true
         WindowInfo.TransparentGUI = TransparentGUI
 
-        local Alpha = typeof(Transparency) == "number" and math.clamp(Transparency, 0, 0.90) or 0.28
+        local Alpha = typeof(Transparency) == "number" and math.clamp(Transparency, 0, 0.95) or 0.28
         if MainFrame then
             MainFrame.BackgroundTransparency = TransparentGUI and Alpha or 0
         end
