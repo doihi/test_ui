@@ -482,7 +482,7 @@ local Templates = {
         AutoMinimize = false,
 
         CornerRadius = 16,
-        PanelTransparency = 0.05,
+        PanelTransparency = 0.9,
         NotifySide = "Right",
         DisableNotificationBell = false,
         ShowCustomCursor = true,
@@ -15613,8 +15613,8 @@ function Library:CreateWindow(WindowInfo)
     local TabStripHeight = 40 + TabButtonsStyle.Padding * 2
     local TitlePanelHeight = 48
     local PanelGap = 6
-    --// すべてのパネル背景は95%不透明で統一(透明度5%。黒背景が透けにくい)
-    local PanelTransparency = math.clamp(tonumber(WindowInfo.PanelTransparency) or 0.05, 0, 1)
+    --// すべてのパネル背景は黒 + 透明度90%で統一
+    local PanelTransparency = math.clamp(tonumber(WindowInfo.PanelTransparency) or 0.9, 0, 1)
     WindowInfo.SnapDistance = math.max(0, WindowInfo.SnapDistance)
     WindowInfo.SnapMargin = math.max(0, WindowInfo.SnapMargin)
 
@@ -15916,6 +15916,26 @@ function Library:CreateWindow(WindowInfo)
         --// [3-panel] one invisible logical root, three separate visual windows \--
         MainFrame.BackgroundTransparency = 1
 
+        --// [3-panel] 各パネルの内側に半透明の黒を重ねる（縁のガラス表現は残す）
+        local PanelFillTransparency = 0.6
+        local function AddPanelFill(Panel, CornerRadius)
+            local Fill = New("Frame", {
+                Name = "PanelFill",
+                BackgroundColor3 = Color3.new(0, 0, 0),
+                BackgroundTransparency = PanelFillTransparency,
+                --// 縁のUIStroke(1px)を隠さないよう1px内側に敷く
+                Position = UDim2.fromOffset(1, 1),
+                Size = UDim2.new(1, -2, 1, -2),
+                ZIndex = 1,
+                Parent = Panel,
+            })
+            New("UICorner", {
+                CornerRadius = CornerRadius,
+                Parent = Fill,
+            })
+            return Fill
+        end
+
         TitlePanel = New("Frame", {
             Name = "TitlePanel",
             BackgroundColor3 = function()
@@ -15931,6 +15951,7 @@ function Library:CreateWindow(WindowInfo)
             CornerRadius = UDim.new(0, WindowInfo.CornerRadius),
             Parent = TitlePanel,
         }))
+        AddPanelFill(TitlePanel, UDim.new(0, WindowInfo.CornerRadius))
         ApplyGlassGradient(TitlePanel)
         ApplyGlassSweep(TitlePanel, UDim.new(0, WindowInfo.CornerRadius), 0)
 
@@ -15949,6 +15970,7 @@ function Library:CreateWindow(WindowInfo)
             CornerRadius = UDim.new(0, WindowInfo.CornerRadius),
             Parent = ContentPanel,
         }))
+        AddPanelFill(ContentPanel, UDim.new(0, WindowInfo.CornerRadius))
         ApplyGlassGradient(ContentPanel)
         ApplyGlassSweep(ContentPanel, UDim.new(0, WindowInfo.CornerRadius), 2.7)
 
@@ -15984,6 +16006,7 @@ function Library:CreateWindow(WindowInfo)
             CornerRadius = UDim.new(1, 0),
             Parent = TabPanel,
         }))
+        AddPanelFill(TabPanel, UDim.new(1, 0))
         ApplyGlassGradient(TabPanel)
         ApplyGlassSweep(TabPanel, UDim.new(1, 0), 5.1)
 
