@@ -15745,7 +15745,6 @@ function Library:CreateWindow(WindowInfo)
     local SPLASH_FADE_START = SPLASH_LOAD_END + SPLASH_HOLD -- 2.85
     local SPLASH_FADE = 0.40
     local SPLASH_FADE_END = SPLASH_FADE_START + SPLASH_FADE -- 3.25
-    local SPLASH_SOFT_ASSET = "rbxassetid://6014261993"
 
     local function SplashClamp(Value, Min, Max)
         if Value < Min then
@@ -15881,25 +15880,34 @@ function Library:CreateWindow(WindowInfo)
         Refs.Backdrop = Backdrop
         Refs.BackdropScale = BackdropScale
 
+        --// Pure UI glows (no image assets): stacked translucent circles keep the
+        --// backdrop dark and soft instead of showing a bright rectangular PNG.
         local function AddOrb(X: number, Y: number, Radius: number, Color: Color3, Transparency: number)
-            return New("ImageLabel", {
-                Name = "SplashOrb",
-                BackgroundTransparency = 1,
-                Image = SPLASH_SOFT_ASSET,
-                ImageColor3 = Color,
-                ImageTransparency = Transparency,
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromOffset(X, Y),
-                Size = UDim2.fromOffset(Radius * 2, Radius * 2),
-                ZIndex = 1,
-                Parent = Backdrop,
-            })
+            local BaseAlpha = (1 - Transparency) * 0.20
+            for Layer = 1, 3 do
+                local LayerRadius = Radius * (1 + (Layer - 1) * 0.18)
+                local LayerAlpha = BaseAlpha * (if Layer == 1 then 1 else 0.55 ^ (Layer - 1))
+                local Orb = New("Frame", {
+                    Name = "SplashOrb",
+                    BackgroundColor3 = Color,
+                    BackgroundTransparency = 1 - SplashClamp(LayerAlpha, 0, 1),
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.fromOffset(X, Y),
+                    Size = UDim2.fromOffset(LayerRadius * 2, LayerRadius * 2),
+                    ZIndex = 1,
+                    Parent = Backdrop,
+                })
+                New("UICorner", {
+                    CornerRadius = UDim.new(1, 0),
+                    Parent = Orb,
+                })
+            end
         end
-        AddOrb(330, 800, 520, Color3.fromRGB(26, 132, 255), 0.45)
-        AddOrb(1570, 250, 620, Color3.fromRGB(126, 74, 255), 0.48)
-        AddOrb(1700, 880, 440, Color3.fromRGB(220, 66, 150), 0.72)
-        AddOrb(360, 190, 420, Color3.fromRGB(32, 204, 190), 0.70)
-        AddOrb(960, 600, 780, Color3.fromRGB(40, 72, 165), 0.70)
+        AddOrb(330, 800, 360, Color3.fromRGB(26, 132, 255), 0.45)
+        AddOrb(1570, 250, 430, Color3.fromRGB(126, 74, 255), 0.48)
+        AddOrb(1700, 880, 300, Color3.fromRGB(220, 66, 150), 0.72)
+        AddOrb(360, 190, 290, Color3.fromRGB(32, 204, 190), 0.70)
+        AddOrb(960, 600, 520, Color3.fromRGB(40, 72, 165), 0.70)
 
         local BokehPalette = {
             Color3.fromRGB(100, 180, 255),
@@ -15910,7 +15918,7 @@ function Library:CreateWindow(WindowInfo)
         }
         local BokehRng = SplashRNG(77)
         for _ = 1, 14 do
-            local Radius = 18 + BokehRng() * 52
+            local Radius = 14 + BokehRng() * 34
             local Side = BokehRng()
             local CX
             if Side < 0.35 then
@@ -15929,7 +15937,7 @@ function Library:CreateWindow(WindowInfo)
                 end
             end
             local Color = BokehPalette[math.floor(BokehRng() * #BokehPalette) + 1]
-            local Alpha = 0.10 + BokehRng() * 0.14
+            local Alpha = 0.05 + BokehRng() * 0.09
             local Circle = New("Frame", {
                 Name = "SplashBokeh",
                 BackgroundColor3 = Color,
@@ -15963,21 +15971,28 @@ function Library:CreateWindow(WindowInfo)
         })
         Refs.Scale = Scale
 
-        local Halo = New("ImageLabel", {
+        local Halo = New("Frame", {
             Name = "SplashPanelHalo",
             BackgroundTransparency = 1,
-            Image = SPLASH_SOFT_ASSET,
-            ImageColor3 = White,
-            ImageTransparency = 1,
-            ScaleType = Enum.ScaleType.Slice,
-            SliceCenter = Rect.new(49, 49, 450, 450),
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromScale(0.5, 0.5),
-            Size = UDim2.fromOffset(1060, 450),
+            Size = UDim2.fromOffset(SPLASH_W + 26, SPLASH_H + 26),
             ZIndex = 1,
             Parent = Holder,
         })
-        Refs.Halo = Halo
+        New("UICorner", {
+            CornerRadius = UDim.new(0, 42),
+            Parent = Halo,
+        })
+        local HaloStroke = New("UIStroke", {
+            Name = "SplashPanelHaloStroke",
+            Color = White,
+            Transparency = 1,
+            Thickness = 12,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            Parent = Halo,
+        })
+        Refs.Halo = HaloStroke
 
         local Panel = New("Frame", {
             Name = "SplashPanel",
@@ -16211,19 +16226,37 @@ function Library:CreateWindow(WindowInfo)
             })
             Node.Frame = Star
 
-            local Glow = New("ImageLabel", {
+            local Glow = New("Frame", {
                 Name = "StarGlow",
+                BackgroundColor3 = White,
                 BackgroundTransparency = 1,
-                Image = SPLASH_SOFT_ASSET,
-                ImageColor3 = White,
-                ImageTransparency = 1,
                 AnchorPoint = Vector2.new(0.5, 0.5),
                 Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromOffset(Node.Size * 9, Node.Size * 9),
+                Size = UDim2.fromOffset(0, 0),
                 ZIndex = 1,
                 Parent = Star,
             })
+            New("UICorner", {
+                CornerRadius = UDim.new(1, 0),
+                Parent = Glow,
+            })
             Node.Glow = Glow
+
+            local GlowInner = New("Frame", {
+                Name = "StarGlowInner",
+                BackgroundColor3 = White,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(0, 0),
+                ZIndex = 2,
+                Parent = Star,
+            })
+            New("UICorner", {
+                CornerRadius = UDim.new(1, 0),
+                Parent = GlowInner,
+            })
+            Node.GlowInner = GlowInner
 
             local Core = New("Frame", {
                 Name = "StarCore",
@@ -16415,17 +16448,19 @@ function Library:CreateWindow(WindowInfo)
         })
         Refs.Fill = Fill
 
-        local KnobGlow = New("ImageLabel", {
+        local KnobGlow = New("Frame", {
             Name = "SplashKnobGlow",
-            BackgroundTransparency = 1,
-            Image = SPLASH_SOFT_ASSET,
-            ImageColor3 = White,
-            ImageTransparency = 0.45,
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0.78,
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromOffset(0, SPLASH_TRACK_H * 0.5),
-            Size = UDim2.fromOffset(34, 34),
+            Size = UDim2.fromOffset(26, 26),
             ZIndex = 103,
             Parent = Track,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(1, 0),
+            Parent = KnobGlow,
         })
         Refs.KnobGlow = KnobGlow
 
@@ -16573,17 +16608,19 @@ function Library:CreateWindow(WindowInfo)
             ZIndex = 8,
             Parent = Constellation,
         })
-        Pulse.Glow = New("ImageLabel", {
+        Pulse.Glow = New("Frame", {
             Name = "PulseGlow",
+            BackgroundColor3 = White,
             BackgroundTransparency = 1,
-            Image = SPLASH_SOFT_ASSET,
-            ImageColor3 = White,
-            ImageTransparency = 1,
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromOffset(0, 0),
-            Size = UDim2.fromOffset(20, 20),
+            Size = UDim2.fromOffset(16, 16),
             ZIndex = 9,
             Parent = Constellation,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(1, 0),
+            Parent = Pulse.Glow,
         })
         Pulse.Head = New("Frame", {
             Name = "PulseHead",
@@ -16643,8 +16680,7 @@ function Library:CreateWindow(WindowInfo)
             Refs.PanelStroke.Transparency = 1 - IntroK
         end
         if Refs.Halo then
-            local HaloBase = 0.96 - 0.28 * CompleteK
-            Refs.Halo.ImageTransparency = 1 - (1 - HaloBase) * IntroK
+            Refs.Halo.Transparency = 1 - (0.04 + 0.22 * CompleteK) * IntroK
         end
 
         --// Loading progress
@@ -16754,10 +16790,14 @@ function Library:CreateWindow(WindowInfo)
                 Node.Core.BackgroundTransparency = 1 - Alpha
             end
             if Node.Glow then
-                local GlowRadius = Radius * (if Act > 0.05 then 4.4 else 2.6)
-                local GlowDiameter = GlowRadius * 2
+                local GlowDiameter = Radius * (if Act > 0.05 then 7.0 else 4.5)
                 Node.Glow.Size = UDim2.fromOffset(GlowDiameter, GlowDiameter)
-                Node.Glow.ImageTransparency = 1 - SplashClamp(0.34 * Alpha, 0, 1)
+                Node.Glow.BackgroundTransparency = 1 - SplashClamp(0.10 * Alpha, 0, 1)
+            end
+            if Node.GlowInner then
+                local InnerDiameter = Radius * (if Act > 0.05 then 3.8 else 2.8)
+                Node.GlowInner.Size = UDim2.fromOffset(InnerDiameter, InnerDiameter)
+                Node.GlowInner.BackgroundTransparency = 1 - SplashClamp(0.20 * Alpha, 0, 1)
             end
             if Node.Big and Node.FlareH and Node.FlareV then
                 local FlareAlpha = SplashClamp(0.16 * Act * Twinkle, 0, 1)
@@ -16875,7 +16915,7 @@ function Library:CreateWindow(WindowInfo)
                     end
                     if Pulse.Glow then
                         Pulse.Glow.Position = UDim2.fromOffset(PX, PY)
-                        Pulse.Glow.ImageTransparency = 1 - SplashClamp(0.95 * HeadAlpha, 0, 1)
+                        Pulse.Glow.BackgroundTransparency = 1 - SplashClamp(0.35 * HeadAlpha, 0, 1)
                     end
                     if Pulse.Head then
                         Pulse.Head.Position = UDim2.fromOffset(PX, PY)
