@@ -15660,6 +15660,7 @@ function Library:CreateWindow(WindowInfo)
     local HasBackgroundImage = false
     local BottomBackground
     local GlowImage
+    local GlowLayers = {}
     local GlowConfig = {
         Enabled = false,
         Transparency = 0.22,
@@ -19301,6 +19302,30 @@ function Library:CreateWindow(WindowInfo)
     Window.Popup = Window.AddPopup
 
     --// Ported from white558_Library.lua: Glow/Shadow/Gradient/GUITransparency/SizePosition \\--
+    --// Glow is built from stacked UIStroke rings instead of a PNG shadow image so
+    --// it never shows a white background plate behind the window.
+    local GlowLayerSpecs = {
+        { Pad = 1.0, Width = 0.9, Alpha = 0.45 },
+        { Pad = 0.6, Width = 0.6, Alpha = 0.7 },
+        { Pad = 0.3, Width = 0.35, Alpha = 1.0 },
+    }
+
+    local function RefreshGlowLayers(CornerBase: number?)
+        if not GlowImage then
+            return
+        end
+        local Radius = math.max(0, GlowConfig.Radius)
+        local BaseAlpha = (1 - GlowConfig.Transparency) * 0.55
+        local Corner = CornerBase or WindowInfo.CornerRadius or 0
+        for _, Layer in GlowLayers do
+            local Pad = Radius * Layer.Pad
+            Layer.Frame.Size = UDim2.new(1, Pad * 2, 1, Pad * 2)
+            Layer.Corner.CornerRadius = UDim.new(0, Corner + Pad)
+            Layer.Stroke.Thickness = math.max(1, Radius * Layer.Width)
+            Layer.Stroke.Transparency = 1 - SplashClamp(BaseAlpha * Layer.Alpha, 0, 1)
+        end
+    end
+
     local function SetGlowColor(Color: Color3?)
         if not GlowImage then
             return
@@ -19309,26 +19334,18 @@ function Library:CreateWindow(WindowInfo)
         if typeof(Color) == "Color3" then
             --// Detach from the theme so a custom color sticks across theme changes
             GlowConfig.UseAccent = false
-            Library.Registry[GlowImage] = nil
-            GlowImage.ImageColor3 = Color
+            for _, Layer in GlowLayers do
+                Library.Registry[Layer.Stroke] = nil
+                Layer.Stroke.Color = Color
+            end
         else
             --// Follow the accent color and keep updating with the theme
             GlowConfig.UseAccent = true
-            Library.Registry[GlowImage] = { ImageColor3 = "AccentColor" }
-            GlowImage.ImageColor3 = Library.Scheme.AccentColor
+            for _, Layer in GlowLayers do
+                Library.Registry[Layer.Stroke] = { Color = "AccentColor" }
+                Layer.Stroke.Color = Library.Scheme.AccentColor
+            end
         end
-    end
-
-    --// Keep the glow soft. This is a feathered 9-slice shadow asset, so its
-    --// SliceScale governs edge softness, not corner radius — shrinking it just
-    --// collapses the halo into a hard squared box. A soft glow naturally reads
-    --// fine behind any corner radius, so we hold it at the native slice scale.
-    local function UpdateGlowShape()
-        if not GlowImage then
-            return
-        end
-
-        GlowImage.SliceScale = 1
     end
 
     local function EnsureGlow()
@@ -19336,20 +19353,44 @@ function Library:CreateWindow(WindowInfo)
             return
         end
 
-        GlowImage = New("ImageLabel", {
+        GlowLayers = {}
+        GlowImage = New("Frame", {
             Active = false,
             BackgroundTransparency = 1,
-            --// 9-slice soft shadow asset; tinted to act as a glow
-            Image = "rbxassetid://6014261993",
-            ImageColor3 = "AccentColor",
-            ImageTransparency = GlowConfig.Transparency,
-            ScaleType = Enum.ScaleType.Slice,
-            SliceCenter = Rect.new(49, 49, 450, 450),
             Visible = false,
             ZIndex = math.max(0, MainFrame.ZIndex - 1),
             Parent = ScreenGui,
         })
-        UpdateGlowShape()
+        for _, Spec in ipairs(GlowLayerSpecs) do
+            local LayerFrame = New("Frame", {
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromScale(1, 1),
+                ZIndex = 1,
+                Parent = GlowImage,
+            })
+            local Corner = New("UICorner", {
+                CornerRadius = UDim.new(0, WindowInfo.CornerRadius),
+                Parent = LayerFrame,
+            })
+            local Stroke = New("UIStroke", {
+                Color = Library.Scheme.AccentColor,
+                Thickness = 4,
+                Transparency = 0.9,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                Parent = LayerFrame,
+            })
+            table.insert(GlowLayers, {
+                Frame = LayerFrame,
+                Corner = Corner,
+                Stroke = Stroke,
+                Pad = Spec.Pad,
+                Width = Spec.Width,
+                Alpha = Spec.Alpha,
+            })
+        end
+        RefreshGlowLayers()
         if GlowConfig.UseAccent then
             SetGlowColor(nil)
         end
@@ -19369,15 +19410,16 @@ function Library:CreateWindow(WindowInfo)
                 return
             end
 
-            local Radius = GlowConfig.Radius
             GlowImage.Position = UDim2.fromOffset(
-                Target.AbsolutePosition.X - Radius,
-                Target.AbsolutePosition.Y - Radius
+                Target.AbsolutePosition.X,
+                Target.AbsolutePosition.Y
             )
             GlowImage.Size = UDim2.fromOffset(
-                Target.AbsoluteSize.X + Radius * 2,
-                Target.AbsoluteSize.Y + Radius * 2
+                Target.AbsoluteSize.X,
+                Target.AbsoluteSize.Y
             )
+            local Corner = if Target == MiniFrame then math.min(Target.AbsoluteSize.X, Target.AbsoluteSize.Y) * 0.5 else WindowInfo.CornerRadius
+            RefreshGlowLayers(Corner)
         end))
     end
 
@@ -19398,22 +19440,43 @@ function Library:CreateWindow(WindowInfo)
 
         if GlowConfig.Enabled then
             EnsureGlow()
-            GlowImage.ImageTransparency = GlowConfig.Transparency
-            UpdateGlowShape()
-
+            RefreshGlowLayers()
             if Options.Color ~= nil then
                 SetGlowColor(typeof(Options.Color) == "Color3" and Options.Color or nil)
             end
         elseif GlowImage then
             GlowImage.Visible = false
-            GlowImage.ImageTransparency = GlowConfig.Transparency
         end
 
         return Window
     end
 
-    --// Soft drop shadow (separate from accent glow). One shadow image per
-    --// outlined panel; gaps between panels are never shadowed.
+    --// Soft drop shadow (separate from accent glow). One shadow per outlined
+    --// panel, drawn with stacked UIStroke rings; gaps between panels are never
+    --// shadowed. No PNG assets are used.
+    local ShadowLayerSpecs = {
+        { Pad = 1.0, Width = 0.9, Alpha = 0.35 },
+        { Pad = 0.55, Width = 0.55, Alpha = 0.6 },
+        { Pad = 0.2, Width = 0.3, Alpha = 0.8 },
+    }
+
+    local function RefreshShadowLayers(Data)
+        local Layers = Data and Data.Layers
+        if not Layers then
+            return
+        end
+        local Size = math.max(0, ShadowConfig.Size)
+        local BaseAlpha = (1 - ShadowConfig.Transparency) * 0.5
+        local Corner = WindowInfo.CornerRadius or 0
+        for _, Layer in Layers do
+            local Pad = Size * Layer.Pad
+            Layer.Frame.Size = UDim2.new(1, Pad * 2, 1, Pad * 2)
+            Layer.Corner.CornerRadius = UDim.new(0, Corner + Pad)
+            Layer.Stroke.Thickness = math.max(1, Size * Layer.Width)
+            Layer.Stroke.Transparency = 1 - math.clamp(BaseAlpha * Layer.Alpha, 0, 1)
+        end
+    end
+
     local function EnsureShadow()
         if next(ShadowImages) then
             return
@@ -19423,24 +19486,51 @@ function Library:CreateWindow(WindowInfo)
 
         for _, Target in ShadowTargets do
             if Target then
-                local Shadow = New("ImageLabel", {
+                local Shadow = New("Frame", {
                     Active = false,
                     BackgroundTransparency = 1,
-                    Image = "rbxassetid://6014261993",
-                    ImageColor3 = ShadowColorValue,
-                    ImageTransparency = ShadowConfig.Transparency,
-                    ScaleType = Enum.ScaleType.Slice,
-                    SliceCenter = Rect.new(49, 49, 450, 450),
                     Visible = false,
                     ZIndex = -1,
                     Parent = ScreenGui,
                 })
 
-                if typeof(ShadowConfig.Color) == "string" then
-                    Library:AddToRegistry(Shadow, { ImageColor3 = ShadowConfig.Color })
+                local Layers = {}
+                for _, Spec in ipairs(ShadowLayerSpecs) do
+                    local LayerFrame = New("Frame", {
+                        BackgroundTransparency = 1,
+                        AnchorPoint = Vector2.new(0.5, 0.5),
+                        Position = UDim2.fromScale(0.5, 0.5),
+                        Size = UDim2.fromScale(1, 1),
+                        ZIndex = 1,
+                        Parent = Shadow,
+                    })
+                    local Corner = New("UICorner", {
+                        CornerRadius = UDim.new(0, WindowInfo.CornerRadius),
+                        Parent = LayerFrame,
+                    })
+                    local Stroke = New("UIStroke", {
+                        Color = ShadowColorValue,
+                        Thickness = 4,
+                        Transparency = 0.9,
+                        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                        Parent = LayerFrame,
+                    })
+                    if typeof(ShadowConfig.Color) == "string" then
+                        Library:AddToRegistry(Stroke, { Color = ShadowConfig.Color })
+                    end
+                    table.insert(Layers, {
+                        Frame = LayerFrame,
+                        Corner = Corner,
+                        Stroke = Stroke,
+                        Pad = Spec.Pad,
+                        Width = Spec.Width,
+                        Alpha = Spec.Alpha,
+                    })
                 end
 
-                ShadowImages[Target] = Shadow
+                local Data = { Root = Shadow, Layers = Layers }
+                RefreshShadowLayers(Data)
+                ShadowImages[Target] = Data
             end
         end
 
@@ -19450,7 +19540,8 @@ function Library:CreateWindow(WindowInfo)
                     return
                 end
 
-                for Target, Shadow in ShadowImages do
+                for Target, Data in ShadowImages do
+                    local Shadow = Data.Root
                     local ShouldShow = ShadowConfig.Enabled
                         and Target.Visible
                         and MainFrame.Visible
@@ -19460,16 +19551,16 @@ function Library:CreateWindow(WindowInfo)
                         continue
                     end
 
-                    local Size = ShadowConfig.Size
                     local Offset = ShadowConfig.Offset
                     Shadow.Position = UDim2.fromOffset(
-                        Target.AbsolutePosition.X - Size + Offset.X,
-                        Target.AbsolutePosition.Y - Size + Offset.Y
+                        Target.AbsolutePosition.X + Offset.X,
+                        Target.AbsolutePosition.Y + Offset.Y
                     )
                     Shadow.Size = UDim2.fromOffset(
-                        Target.AbsoluteSize.X + Size * 2,
-                        Target.AbsoluteSize.Y + Size * 2
+                        Target.AbsoluteSize.X,
+                        Target.AbsoluteSize.Y
                     )
+                    RefreshShadowLayers(Data)
                 end
             end)
             Library:GiveSignal(ShadowRenderStep)
@@ -19493,12 +19584,14 @@ function Library:CreateWindow(WindowInfo)
             local Resolved = typeof(Options.Color) == "Color3" and Options.Color
                 or GetSchemeValue(Options.Color)
                 or Library.Scheme.DarkColor
-            for _, Shadow in ShadowImages do
-                Shadow.ImageColor3 = Resolved
-                if typeof(Options.Color) == "string" then
-                    Library:AddToRegistry(Shadow, { ImageColor3 = Options.Color })
-                else
-                    Library:RemoveFromRegistry(Shadow)
+            for _, Data in ShadowImages do
+                for _, Layer in Data.Layers do
+                    Layer.Stroke.Color = Resolved
+                    if typeof(Options.Color) == "string" then
+                        Library:AddToRegistry(Layer.Stroke, { Color = Options.Color })
+                    else
+                        Library:RemoveFromRegistry(Layer.Stroke)
+                    end
                 end
             end
         end
@@ -19508,12 +19601,12 @@ function Library:CreateWindow(WindowInfo)
 
         if ShadowConfig.Enabled then
             EnsureShadow()
-            for _, Shadow in ShadowImages do
-                Shadow.ImageTransparency = ShadowConfig.Transparency
+            for _, Data in ShadowImages do
+                RefreshShadowLayers(Data)
             end
         else
-            for _, Shadow in ShadowImages do
-                Shadow.Visible = false
+            for _, Data in ShadowImages do
+                Data.Root.Visible = false
             end
         end
 
@@ -25449,3 +25542,6 @@ end)()
 --// Return the library from the chunk as well, so `loadstring(...)()` yields it,
 --// in addition to publishing it as getgenv().Library (shared.Library on Roblox).
 return Library
+
+
+
