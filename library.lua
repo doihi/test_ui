@@ -353,6 +353,8 @@ local Library = {
         --// アクセントカラー: 真っ白に統一 (AccentColor + SecondaryAccentColor)
         AccentColor = Color3.fromRGB(255, 255, 255),
         SecondaryAccentColor = Color3.fromRGB(255, 255, 255),
+        --// サブタブアイコン用の色 (Synapse 風ゴールド / 不要なら AccentColor と同じ白に)
+        TabIconColor = Color3.fromRGB(232, 190, 80),
         OutlineColor = Color3.fromRGB(62, 68, 84),
         FontColor = Color3.new(1, 1, 1),
         Font = Font.fromEnum(Enum.Font.Gotham),
@@ -450,6 +452,8 @@ local Templates = {
         Title = "No Title",
         --// Name shown on the splash overlay only; defaults to Title
         SplashTitle = nil,
+        --// Constellation startup splash on first reveal; set false to show instantly
+        Splash = true,
         Footer = "No Footer",
         CopyableFooter = true,
 
@@ -15639,6 +15643,7 @@ function Library:CreateWindow(WindowInfo)
     local ContentPanel
     local TabPanel
     local TabPanelBorder
+    local PanelFills = {}
     local DividerLine
     local TitleHolder
     local WindowTitle
@@ -15702,14 +15707,1261 @@ function Library:CreateWindow(WindowInfo)
     local IsCompact = WindowInfo.SidebarCompacted
     local LastExpandedWidth = InitialLeftWidth
 
-    --// [embedded] splash removed: the window shows immediately
+    --// ============================================================ \\--
+    --// Startup splash: constellation reveal on a liquid-glass panel
+    --// ============================================================ \\--
     local SplashFrame = nil
-    local SplashState = 3 -- 3 = done (no splash at all)
-    local function SplashLog(...) end
-    local function BuildStartupSplash() end
-    local function StartStartupSplash() end
-    local function DismissStartupSplash() end
-    local function ShowStartupSplashFallback() end
+    local SplashState = if WindowInfo.Splash then 0 else 3 -- 0 = armed, 1 = playing, 3 = done
+    local SplashRenderConnection = nil
+    local SplashInternalReveal = false
+    local SplashElapsed = 0
+    local SplashRevealStarted = false
+    local SplashCompleted = false
+    local SplashRevealMain = nil
+    local SplashShowMainInstant = nil
+
+    local SplashRefs = {}
+    local SplashNodes = {}
+    local SplashEdges = {}
+    local SplashPulses = {}
+    local SplashPulseRng = nil
+    local SplashNextPulse = 0.4
+    local SplashLastPercent = -1
+    local SplashLastStatus = ""
+    local SplashSweepMode = ""
+    local SplashSweepBurstValue = -1
+
+    local SPLASH_W = 880
+    local SPLASH_H = 270
+    local SPLASH_TRACK_X = 44
+    local SPLASH_TRACK_Y = 178
+    local SPLASH_TRACK_W = 714
+    local SPLASH_TRACK_H = 12
+    local SPLASH_INTRO = 0.45
+    local SPLASH_LOAD_START = 0.30
+    local SPLASH_LOAD_TIME = 2.10
+    local SPLASH_LOAD_END = SPLASH_LOAD_START + SPLASH_LOAD_TIME -- 2.40
+    local SPLASH_HOLD = 0.45
+    local SPLASH_FADE_START = SPLASH_LOAD_END + SPLASH_HOLD -- 2.85
+    local SPLASH_FADE = 0.40
+    local SPLASH_FADE_END = SPLASH_FADE_START + SPLASH_FADE -- 3.25
+    local SPLASH_SOFT_ASSET = "rbxassetid://6014261993"
+
+    local function SplashClamp(Value, Min, Max)
+        if Value < Min then
+            return Min
+        end
+        if Value > Max then
+            return Max
+        end
+        return Value
+    end
+
+    local function SplashSmooth(Value)
+        Value = SplashClamp(Value, 0, 1)
+        return Value * Value * (3 - 2 * Value)
+    end
+
+    local function SplashEaseInOut(Value)
+        Value = SplashClamp(Value, 0, 1)
+        if Value < 0.5 then
+            return 2 * Value * Value
+        end
+        local Inv = -2 * Value + 2
+        return 1 - (Inv * Inv) / 2
+    end
+
+    local function SplashRNG(Seed)
+        local State = Seed % 2147483647
+        if State <= 0 then
+            State += 2147483646
+        end
+        return function()
+            State = (State * 48271) % 2147483647
+            return (State - 1) / 2147483646
+        end
+    end
+
+    local function ResolveSplashTitle()
+        local Candidate = WindowInfo.SplashTitle
+        if Candidate ~= nil then
+            local Text = tostring(Candidate)
+            if Text ~= "" then
+                return Text
+            end
+        end
+        Candidate = WindowInfo.Title
+        if Candidate ~= nil then
+            local Text = tostring(Candidate)
+            if Text ~= "" then
+                return Text
+            end
+        end
+        return "LIQUID GLASS"
+    end
+
+    local function SplashBoldFont()
+        local Current = Library.Scheme.Font
+        local Ok, Result = pcall(function()
+            if typeof(Current) == "Font" then
+                return Font.new(Current.Family, Enum.FontWeight.Bold, Current.Style)
+            end
+            return nil
+        end)
+        if Ok and Result ~= nil then
+            return Result
+        end
+        return Current
+    end
+
+    local function BuildStartupSplash()
+        if SplashFrame then
+            return
+        end
+
+        local Refs = {}
+        SplashRefs = Refs
+        SplashNodes = {}
+        SplashEdges = {}
+        SplashPulses = {}
+        SplashPulseRng = SplashRNG(555)
+        SplashNextPulse = 0.4
+        SplashLastPercent = -1
+        SplashLastStatus = ""
+        SplashSweepMode = ""
+        SplashSweepBurstValue = -1
+        SplashElapsed = 0
+        SplashRevealStarted = false
+        SplashCompleted = false
+
+        --// Resolve before building so an invalid splash title aborts cleanly
+        local TitleText = ResolveSplashTitle()
+        local BoldFont = SplashBoldFont()
+        local BaseFont = Library.Scheme.Font
+        local White = Color3.new(1, 1, 1)
+        local TwoPi = math.pi * 2
+
+        local Root = New("CanvasGroup", {
+            Name = "StartupSplash",
+            BackgroundColor3 = Color3.fromRGB(7, 10, 18),
+            BackgroundTransparency = 0,
+            BorderSizePixel = 0,
+            Position = UDim2.fromScale(0, 0),
+            Size = UDim2.fromScale(1, 1),
+            Active = true,
+            ZIndex = 10500,
+            Parent = ScreenGui,
+        })
+        SplashFrame = Root
+        Refs.Root = Root
+        New("UIGradient", {
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(7, 10, 18)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 16, 28)),
+            }),
+            Rotation = 90,
+            Parent = Root,
+        })
+
+        --// Blurred backdrop: cover-scaled 1920x1080 stage with tinted orbs + bokeh
+        local Backdrop = New("Frame", {
+            Name = "SplashBackdrop",
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(1920, 1080),
+            ZIndex = 1,
+            Parent = Root,
+        })
+        local BackdropScale = New("UIScale", {
+            Name = "SplashBackdropScale",
+            Scale = 1,
+            Parent = Backdrop,
+        })
+        Refs.Backdrop = Backdrop
+        Refs.BackdropScale = BackdropScale
+
+        local function AddOrb(X: number, Y: number, Radius: number, Color: Color3, Transparency: number)
+            return New("ImageLabel", {
+                Name = "SplashOrb",
+                BackgroundTransparency = 1,
+                Image = SPLASH_SOFT_ASSET,
+                ImageColor3 = Color,
+                ImageTransparency = Transparency,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromOffset(X, Y),
+                Size = UDim2.fromOffset(Radius * 2, Radius * 2),
+                ZIndex = 1,
+                Parent = Backdrop,
+            })
+        end
+        AddOrb(330, 800, 520, Color3.fromRGB(26, 132, 255), 0.45)
+        AddOrb(1570, 250, 620, Color3.fromRGB(126, 74, 255), 0.48)
+        AddOrb(1700, 880, 440, Color3.fromRGB(220, 66, 150), 0.72)
+        AddOrb(360, 190, 420, Color3.fromRGB(32, 204, 190), 0.70)
+        AddOrb(960, 600, 780, Color3.fromRGB(40, 72, 165), 0.70)
+
+        local BokehPalette = {
+            Color3.fromRGB(100, 180, 255),
+            Color3.fromRGB(170, 130, 255),
+            Color3.fromRGB(255, 120, 200),
+            Color3.fromRGB(90, 230, 220),
+            Color3.fromRGB(255, 200, 120),
+        }
+        local BokehRng = SplashRNG(77)
+        for _ = 1, 14 do
+            local Radius = 18 + BokehRng() * 52
+            local Side = BokehRng()
+            local CX
+            if Side < 0.35 then
+                CX = 40 + BokehRng() * 380
+            elseif Side < 0.7 then
+                CX = 1480 + BokehRng() * 400
+            else
+                CX = 300 + BokehRng() * 1320
+            end
+            local CY = 60 + BokehRng() * 960
+            if CX > 520 and CX < 1400 and CY > 280 and CY < 800 then
+                if BokehRng() < 0.5 then
+                    CY = 40 + BokehRng() * 190
+                else
+                    CY = 840 + BokehRng() * 200
+                end
+            end
+            local Color = BokehPalette[math.floor(BokehRng() * #BokehPalette) + 1]
+            local Alpha = 0.10 + BokehRng() * 0.14
+            local Circle = New("Frame", {
+                Name = "SplashBokeh",
+                BackgroundColor3 = Color,
+                BackgroundTransparency = 1 - Alpha,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromOffset(CX, CY),
+                Size = UDim2.fromOffset(Radius * 2, Radius * 2),
+                ZIndex = 2,
+                Parent = Backdrop,
+            })
+            New("UICorner", {
+                CornerRadius = UDim.new(1, 0),
+                Parent = Circle,
+            })
+        end
+
+        local Holder = New("Frame", {
+            Name = "SplashHolder",
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(SPLASH_W, SPLASH_H),
+            ZIndex = 5,
+            Parent = Root,
+        })
+        Refs.Holder = Holder
+        local Scale = New("UIScale", {
+            Name = "SplashScale",
+            Scale = 1,
+            Parent = Holder,
+        })
+        Refs.Scale = Scale
+
+        local Halo = New("ImageLabel", {
+            Name = "SplashPanelHalo",
+            BackgroundTransparency = 1,
+            Image = SPLASH_SOFT_ASSET,
+            ImageColor3 = White,
+            ImageTransparency = 1,
+            ScaleType = Enum.ScaleType.Slice,
+            SliceCenter = Rect.new(49, 49, 450, 450),
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(1060, 450),
+            ZIndex = 1,
+            Parent = Holder,
+        })
+        Refs.Halo = Halo
+
+        local Panel = New("Frame", {
+            Name = "SplashPanel",
+            BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundTransparency = 1,
+            ClipsDescendants = true,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(SPLASH_W, SPLASH_H),
+            ZIndex = 2,
+            Parent = Holder,
+        })
+        Refs.Panel = Panel
+        New("UICorner", {
+            CornerRadius = UDim.new(0, 30),
+            Parent = Panel,
+        })
+        local PanelStroke = New("UIStroke", {
+            Name = "SplashPanelStroke",
+            Color = White,
+            Transparency = 1,
+            Thickness = 2,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            Parent = Panel,
+        })
+        Refs.PanelStroke = PanelStroke
+
+        --// Subtle top polish inside the black glass
+        local PanelSheen = New("Frame", {
+            Name = "SplashPanelSheen",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0,
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.new(1, 0, 0, 120),
+            ZIndex = 1,
+            Parent = Panel,
+        })
+        New("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.90),
+                NumberSequenceKeypoint.new(0.35, 0.975),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+            Rotation = 90,
+            Parent = PanelSheen,
+        })
+
+        local Canvas = New("CanvasGroup", {
+            Name = "SplashCanvas",
+            BackgroundTransparency = 1,
+            GroupTransparency = 1,
+            Position = UDim2.fromScale(0, 0),
+            Size = UDim2.fromScale(1, 1),
+            ZIndex = 3,
+            Parent = Panel,
+        })
+        Refs.Canvas = Canvas
+
+        local Constellation = New("Frame", {
+            Name = "Constellation",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.fromOffset(SPLASH_W, SPLASH_H),
+            ZIndex = 1,
+            Parent = Canvas,
+        })
+        Refs.Constellation = Constellation
+
+        --// Generate the star field (deterministic, left-to-right threshold map)
+        local NodeTarget = if Library.IsMobile then 18 else 30
+        local MaxEdges = if Library.IsMobile then 30 else 52
+        local NodeRng = SplashRNG(913)
+        local Nodes = {}
+        local Guard = 0
+        while #Nodes < NodeTarget and Guard < 5000 do
+            Guard += 1
+            local X = 34 + NodeRng() * (SPLASH_W - 68)
+            local Y = 24 + NodeRng() * (SPLASH_H - 48)
+            local OK = true
+            for _, Existing in Nodes do
+                local DX = Existing.BX - X
+                local DY = Existing.BY - Y
+                if DX * DX + DY * DY < 62 * 62 then
+                    OK = false
+                    break
+                end
+            end
+            if not OK then
+                continue
+            end
+            local AmpX = 4 + NodeRng() * 7
+            local AmpY = 3 + NodeRng() * 5
+            local Speed = 0.12 + NodeRng() * 0.20
+            local Phase = NodeRng() * TwoPi
+            local SizeValue = if NodeRng() < 0.16 then 2.7 else 1.25 + NodeRng() * 0.95
+            local TwSpeed = 0.35 + NodeRng() * 0.55
+            local TwPhase = NodeRng() * TwoPi
+            local Threshold = SplashClamp(X / SPLASH_W * 0.92 + (NodeRng() - 0.5) * 0.08, 0.04, 0.96)
+            table.insert(Nodes, {
+                BX = X,
+                BY = Y,
+                X = X,
+                Y = Y,
+                AmpX = AmpX,
+                AmpY = AmpY,
+                Speed = Speed,
+                Phase = Phase,
+                Size = SizeValue,
+                TwSpeed = TwSpeed,
+                TwPhase = TwPhase,
+                Threshold = Threshold,
+                Big = false,
+                RingStart = nil,
+            })
+        end
+
+        local BigSizes = { 3.0, 2.9, 3.1, 2.8 }
+        local BigFactors = { 0.14, 0.42, 0.68, 0.88 }
+        for Index = 1, 4 do
+            local NodeIndex = math.clamp(math.floor(#Nodes * BigFactors[Index]) + 1, 1, #Nodes)
+            Nodes[NodeIndex].Size = BigSizes[Index]
+            Nodes[NodeIndex].Big = true
+        end
+
+        --// Edges: shortest connections with a degree cap of 4
+        local CandidatePairs = {}
+        for Index = 1, #Nodes do
+            local A = Nodes[Index]
+            for Other = Index + 1, #Nodes do
+                local B = Nodes[Other]
+                local DX = A.BX - B.BX
+                local DY = A.BY - B.BY
+                local D2 = DX * DX + DY * DY
+                if D2 < 152 * 152 then
+                    table.insert(CandidatePairs, { I = Index, J = Other, D2 = D2 })
+                end
+            end
+        end
+        table.sort(CandidatePairs, function(A, B)
+            if A.D2 == B.D2 then
+                if A.I == B.I then
+                    return A.J < B.J
+                end
+                return A.I < B.I
+            end
+            return A.D2 < B.D2
+        end)
+
+        local Degree = table.create(#Nodes, 0)
+        local Edges = {}
+        for _, Pair in CandidatePairs do
+            if #Edges >= MaxEdges then
+                break
+            end
+            if Degree[Pair.I] >= 4 or Degree[Pair.J] >= 4 then
+                continue
+            end
+            Degree[Pair.I] += 1
+            Degree[Pair.J] += 1
+            local A = Nodes[Pair.I]
+            local B = Nodes[Pair.J]
+            local MidX = (A.BX + B.BX) * 0.5
+            local Threshold = SplashClamp(MidX / SPLASH_W * 0.90 + (NodeRng() - 0.5) * 0.10, 0.03, 0.97)
+            local TwPhase = NodeRng() * TwoPi
+            local TwSpeed = 0.5 + NodeRng() * 0.8
+            local Link = New("Frame", {
+                Name = "StarLink",
+                BackgroundColor3 = White,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromOffset(MidX, (A.BY + B.BY) * 0.5),
+                Size = UDim2.fromOffset(0.1, 1),
+                Rotation = 0,
+                ZIndex = 2,
+                Parent = Constellation,
+            })
+            table.insert(Edges, {
+                I = Pair.I,
+                J = Pair.J,
+                Threshold = Threshold,
+                TwPhase = TwPhase,
+                TwSpeed = TwSpeed,
+                Frame = Link,
+            })
+        end
+
+        local SweepBand = New("Frame", {
+            Name = "SplashSweepBand",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0,
+            AnchorPoint = Vector2.new(0, 0),
+            Position = UDim2.fromOffset(-200, 0),
+            Size = UDim2.fromOffset(120, SPLASH_H),
+            Visible = false,
+            ZIndex = 1,
+            Parent = Constellation,
+        })
+        local SweepGradient = New("UIGradient", {
+            Color = ColorSequence.new(White, White),
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.82, 0.955),
+                NumberSequenceKeypoint.new(1, 0.90),
+            }),
+            Parent = SweepBand,
+        })
+        local SweepLine = New("Frame", {
+            Name = "SplashSweepLine",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0.87,
+            AnchorPoint = Vector2.new(0, 0),
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.fromOffset(1, SPLASH_H),
+            Visible = false,
+            ZIndex = 1,
+            Parent = Constellation,
+        })
+        Refs.SweepBand = SweepBand
+        Refs.SweepGradient = SweepGradient
+        Refs.SweepLine = SweepLine
+
+        for _, Node in Nodes do
+            local Star = New("Frame", {
+                Name = "Star",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromOffset(Node.BX, Node.BY),
+                Size = UDim2.fromOffset(0, 0),
+                ZIndex = 3,
+                Parent = Constellation,
+            })
+            Node.Frame = Star
+
+            local Glow = New("ImageLabel", {
+                Name = "StarGlow",
+                BackgroundTransparency = 1,
+                Image = SPLASH_SOFT_ASSET,
+                ImageColor3 = White,
+                ImageTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(Node.Size * 9, Node.Size * 9),
+                ZIndex = 1,
+                Parent = Star,
+            })
+            Node.Glow = Glow
+
+            local Core = New("Frame", {
+                Name = "StarCore",
+                BackgroundColor3 = White,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(Node.Size * 2, Node.Size * 2),
+                ZIndex = 3,
+                Parent = Star,
+            })
+            New("UICorner", {
+                CornerRadius = UDim.new(1, 0),
+                Parent = Core,
+            })
+            Node.Core = Core
+
+            local Ring = New("Frame", {
+                Name = "ActivateRing",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(10, 10),
+                Visible = false,
+                ZIndex = 4,
+                Parent = Star,
+            })
+            New("UICorner", {
+                CornerRadius = UDim.new(1, 0),
+                Parent = Ring,
+            })
+            local RingStroke = New("UIStroke", {
+                Color = White,
+                Transparency = 1,
+                Thickness = 1,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                Parent = Ring,
+            })
+            Node.Ring = Ring
+            Node.RingStroke = RingStroke
+
+            if Node.Big then
+                Node.FlareH = New("Frame", {
+                    Name = "FlareH",
+                    BackgroundColor3 = White,
+                    BackgroundTransparency = 1,
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.fromOffset(1, 1),
+                    ZIndex = 2,
+                    Parent = Star,
+                })
+                Node.FlareV = New("Frame", {
+                    Name = "FlareV",
+                    BackgroundColor3 = White,
+                    BackgroundTransparency = 1,
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.fromOffset(1, 1),
+                    ZIndex = 2,
+                    Parent = Star,
+                })
+            end
+        end
+
+        --// Content stays above the constellation in every ZIndex mode
+        local Content = New("Frame", {
+            Name = "SplashContent",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromScale(0, 0),
+            Size = UDim2.fromScale(1, 1),
+            Active = false,
+            ZIndex = 100,
+            Parent = Canvas,
+        })
+        Refs.Content = Content
+
+        local Logo = New("Frame", {
+            Name = "SplashLogo",
+            BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundTransparency = 0.42,
+            Position = UDim2.fromOffset(44, 44),
+            Size = UDim2.fromOffset(68, 68),
+            ZIndex = 101,
+            Parent = Content,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(0, 20),
+            Parent = Logo,
+        })
+        New("UIStroke", {
+            Color = White,
+            Transparency = 0.06,
+            Thickness = 2,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            Parent = Logo,
+        })
+        local LogoSpecs = {
+            { Width = 30, Y = 24 },
+            { Width = 22, Y = 34 },
+            { Width = 14, Y = 44 },
+        }
+        for _, Spec in ipairs(LogoSpecs) do
+            local Bar = New("Frame", {
+                Name = "SplashLogoBar",
+                BackgroundColor3 = White,
+                BackgroundTransparency = 0,
+                Position = UDim2.fromOffset(19, Spec.Y),
+                Size = UDim2.fromOffset(Spec.Width, 4),
+                ZIndex = 102,
+                Parent = Logo,
+            })
+            New("UICorner", {
+                CornerRadius = UDim.new(1, 0),
+                Parent = Bar,
+            })
+        end
+        Refs.Logo = Logo
+
+        local Title = New("TextLabel", {
+            Name = "SplashTitle",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(135, 45),
+            Size = UDim2.fromOffset(520, 38),
+            Text = TitleText,
+            FontFace = BoldFont,
+            TextSize = 31,
+            TextColor3 = White,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            RichText = false,
+            TextWrapped = false,
+            ZIndex = 102,
+            Parent = Content,
+        })
+        Refs.Title = Title
+
+        local Subtitle = New("TextLabel", {
+            Name = "SplashSubtitle",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(135, 84),
+            Size = UDim2.fromOffset(400, 22),
+            Text = "読み込み中...",
+            FontFace = BaseFont,
+            TextSize = 15,
+            TextColor3 = Color3.fromRGB(206, 211, 226),
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            RichText = false,
+            ZIndex = 102,
+            Parent = Content,
+        })
+        Refs.Subtitle = Subtitle
+
+        local Track = New("Frame", {
+            Name = "SplashTrack",
+            BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundTransparency = 0.55,
+            Position = UDim2.fromOffset(SPLASH_TRACK_X, SPLASH_TRACK_Y),
+            Size = UDim2.fromOffset(SPLASH_TRACK_W, SPLASH_TRACK_H),
+            ZIndex = 101,
+            Parent = Content,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(0, SPLASH_TRACK_H * 0.5),
+            Parent = Track,
+        })
+        New("UIStroke", {
+            Color = White,
+            Transparency = 0.80,
+            Thickness = 1,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            Parent = Track,
+        })
+        Refs.Track = Track
+
+        local Fill = New("Frame", {
+            Name = "SplashProgressFill",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0,
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.fromOffset(0, SPLASH_TRACK_H),
+            ZIndex = 102,
+            Parent = Track,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(0, SPLASH_TRACK_H * 0.5),
+            Parent = Fill,
+        })
+        Refs.Fill = Fill
+
+        local KnobGlow = New("ImageLabel", {
+            Name = "SplashKnobGlow",
+            BackgroundTransparency = 1,
+            Image = SPLASH_SOFT_ASSET,
+            ImageColor3 = White,
+            ImageTransparency = 0.45,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(0, SPLASH_TRACK_H * 0.5),
+            Size = UDim2.fromOffset(34, 34),
+            ZIndex = 103,
+            Parent = Track,
+        })
+        Refs.KnobGlow = KnobGlow
+
+        local Knob = New("Frame", {
+            Name = "SplashKnob",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(0, SPLASH_TRACK_H * 0.5),
+            Size = UDim2.fromOffset(14, 14),
+            ZIndex = 104,
+            Parent = Track,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(1, 0),
+            Parent = Knob,
+        })
+        Refs.Knob = Knob
+
+        local Percent = New("TextLabel", {
+            Name = "SplashPercent",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(780, 170),
+            Size = UDim2.fromOffset(56, 28),
+            Text = "0%",
+            FontFace = BaseFont,
+            TextSize = 21,
+            TextColor3 = Color3.fromRGB(238, 240, 248),
+            TextXAlignment = Enum.TextXAlignment.Right,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            RichText = false,
+            ZIndex = 102,
+            Parent = Content,
+        })
+        Refs.Percent = Percent
+
+        local Status = New("TextLabel", {
+            Name = "SplashStatus",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(44, 207),
+            Size = UDim2.fromOffset(600, 20),
+            Text = "インターフェースを準備しています",
+            FontFace = BaseFont,
+            TextSize = 13,
+            TextColor3 = Color3.fromRGB(166, 173, 192),
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            RichText = false,
+            ZIndex = 102,
+            Parent = Content,
+        })
+        Refs.Status = Status
+
+        local InputBlock = New("TextButton", {
+            Name = "SplashInputBlock",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromScale(0, 0),
+            Size = UDim2.fromScale(1, 1),
+            Text = "",
+            Active = true,
+            AutoButtonColor = false,
+            ZIndex = 20,
+            Parent = Root,
+        })
+        Refs.InputBlock = InputBlock
+
+        SplashNodes = Nodes
+        SplashEdges = Edges
+        SplashRefs = Refs
+    end
+
+    local function DestroySplashOverlay()
+        if SplashRenderConnection then
+            local Connection = SplashRenderConnection
+            SplashRenderConnection = nil
+            pcall(function()
+                Connection:Disconnect()
+            end)
+        end
+        local Frame = SplashFrame
+        SplashFrame = nil
+        if Frame then
+            pcall(function()
+                Frame:Destroy()
+            end)
+        end
+        SplashNodes = {}
+        SplashEdges = {}
+        SplashPulses = {}
+        SplashPulseRng = nil
+        SplashRefs = {}
+        SplashElapsed = 0
+        SplashRevealStarted = false
+        SplashCompleted = false
+        SplashLastPercent = -1
+        SplashLastStatus = ""
+        SplashSweepMode = ""
+        SplashSweepBurstValue = -1
+        SplashState = 3
+    end
+
+    local function ShowStartupSplashFallback()
+        pcall(DestroySplashOverlay)
+        if typeof(SplashShowMainInstant) == "function" then
+            local Ok, Err = pcall(SplashShowMainInstant)
+            if not Ok then
+                warn("[doihi Library] Startup splash fallback failed: " .. tostring(Err))
+                if MainFrame then
+                    MainFrame.Visible = Library.Toggled and not Minimized
+                end
+            end
+        elseif MainFrame then
+            MainFrame.Visible = Library.Toggled and not Minimized
+        end
+        if not Library.Unloaded then
+            Library:DrainSplashReadyQueue()
+        end
+    end
+
+    local function DestroyPulseVisuals(Pulse)
+        for _, Key in ipairs({ "Trail", "Glow", "Head" }) do
+            local Object = Pulse[Key]
+            if Object then
+                pcall(function()
+                    Object:Destroy()
+                end)
+                Pulse[Key] = nil
+            end
+        end
+    end
+
+    local function CreatePulseVisuals(Pulse)
+        local Constellation = SplashRefs.Constellation
+        if not Constellation then
+            return
+        end
+        local White = Color3.new(1, 1, 1)
+        Pulse.Trail = New("Frame", {
+            Name = "PulseTrail",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.fromOffset(0.1, 1.4),
+            ZIndex = 8,
+            Parent = Constellation,
+        })
+        Pulse.Glow = New("ImageLabel", {
+            Name = "PulseGlow",
+            BackgroundTransparency = 1,
+            Image = SPLASH_SOFT_ASSET,
+            ImageColor3 = White,
+            ImageTransparency = 1,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.fromOffset(20, 20),
+            ZIndex = 9,
+            Parent = Constellation,
+        })
+        Pulse.Head = New("Frame", {
+            Name = "PulseHead",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.fromOffset(4, 4),
+            ZIndex = 10,
+            Parent = Constellation,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(1, 0),
+            Parent = Pulse.Head,
+        })
+    end
+
+    local function UpdateSplash(DeltaTime: number)
+        local Root = SplashFrame
+        if not Root or not Root.Parent then
+            DestroySplashOverlay()
+            if not Library.Unloaded then
+                Library:DrainSplashReadyQueue()
+            end
+            return
+        end
+
+        local Refs = SplashRefs
+        DeltaTime = if typeof(DeltaTime) == "number" and DeltaTime > 0 then DeltaTime else 0
+        SplashElapsed += DeltaTime
+        local t = SplashElapsed
+
+        local Vp = Vector2.new(1920, 1080)
+        local Camera = workspace.CurrentCamera
+        if Camera and Camera.ViewportSize then
+            Vp = Camera.ViewportSize
+        end
+
+        local IntroK = SplashSmooth(t / SPLASH_INTRO)
+        local CompleteK = SplashSmooth((t - SPLASH_LOAD_END) / SPLASH_HOLD)
+        local FadeK = SplashSmooth((t - SPLASH_FADE_START) / SPLASH_FADE)
+
+        local BaseScale = SplashClamp(math.min((Vp.X - 24) / SPLASH_W, (Vp.Y - 24) / SPLASH_H), 0.25, 1.0)
+        if Refs.Scale then
+            Refs.Scale.Scale = BaseScale * (0.976 + 0.024 * IntroK + 0.012 * CompleteK + 0.018 * FadeK)
+        end
+        if Refs.BackdropScale then
+            Refs.BackdropScale.Scale = math.max(Vp.X / 1920, Vp.Y / 1080)
+        end
+        if Refs.Canvas then
+            Refs.Canvas.GroupTransparency = 1 - IntroK
+        end
+        if Refs.Panel then
+            Refs.Panel.BackgroundTransparency = 1 - 0.55 * IntroK
+        end
+        if Refs.PanelStroke then
+            Refs.PanelStroke.Transparency = 1 - IntroK
+        end
+        if Refs.Halo then
+            local HaloBase = 0.96 - 0.28 * CompleteK
+            Refs.Halo.ImageTransparency = 1 - (1 - HaloBase) * IntroK
+        end
+
+        --// Loading progress
+        local Raw = SplashClamp((t - SPLASH_LOAD_START) / SPLASH_LOAD_TIME, 0, 1)
+        local P
+        if Raw >= 1 then
+            P = 1
+            SplashCompleted = true
+        else
+            P = SplashSmooth(Raw) * 0.35 + Raw * 0.65
+        end
+
+        local Pct = math.floor(P * 100 + 0.5)
+        if Pct ~= SplashLastPercent then
+            SplashLastPercent = Pct
+            if Refs.Percent then
+                Refs.Percent.Text = string.format("%d%%", Pct)
+            end
+        end
+        if Refs.Fill then
+            Refs.Fill.Size = UDim2.fromOffset(SPLASH_TRACK_W * P, SPLASH_TRACK_H)
+        end
+        if Refs.Knob then
+            Refs.Knob.Position = UDim2.fromOffset(SPLASH_TRACK_W * P, SPLASH_TRACK_H * 0.5)
+        end
+        if Refs.KnobGlow then
+            Refs.KnobGlow.Position = UDim2.fromOffset(SPLASH_TRACK_W * P, SPLASH_TRACK_H * 0.5)
+        end
+
+        local StatusText
+        if P >= 1 then
+            StatusText = "準備が完了しました"
+        elseif P > 0.04 then
+            StatusText = "星図を接続しています"
+        else
+            StatusText = "インターフェースを準備しています"
+        end
+        if StatusText ~= SplashLastStatus then
+            SplashLastStatus = StatusText
+            if Refs.Status then
+                Refs.Status.Text = StatusText
+            end
+        end
+
+        --// Sweep front during loading; completion burst after 100%
+        local Front = P * SPLASH_W * 1.02
+        local SweepBand = Refs.SweepBand
+        local SweepLine = Refs.SweepLine
+        local SweepGradient = Refs.SweepGradient
+        if SweepBand and SweepLine and SweepGradient then
+            local BurstT = (t - SPLASH_LOAD_END) / 1.1
+            if P < 1 and t >= SPLASH_LOAD_START * 0.5 then
+                SweepBand.Visible = true
+                SweepLine.Visible = true
+                SweepBand.Position = UDim2.fromOffset(Front - 95, 0)
+                SweepLine.Position = UDim2.fromOffset(Front, 0)
+                if SplashSweepMode ~= "load" then
+                    SplashSweepMode = "load"
+                    SweepGradient.Transparency = NumberSequence.new({
+                        NumberSequenceKeypoint.new(0, 1),
+                        NumberSequenceKeypoint.new(0.82, 0.955),
+                        NumberSequenceKeypoint.new(1, 0.90),
+                    })
+                end
+            elseif P >= 1 and BurstT >= 0 and BurstT < 1 then
+                SweepBand.Visible = true
+                SweepLine.Visible = false
+                SweepBand.Position = UDim2.fromOffset(BurstT * SPLASH_W * 1.15 - 40 - 90, 0)
+                if SplashSweepMode ~= "burst" then
+                    SplashSweepMode = "burst"
+                    SplashSweepBurstValue = -1
+                end
+                local Quantized = math.floor(BurstT * 200 + 0.5) / 200
+                if Quantized ~= SplashSweepBurstValue then
+                    SplashSweepBurstValue = Quantized
+                    local PeakAlpha = 0.085 * (1 - BurstT)
+                    SweepGradient.Transparency = NumberSequence.new({
+                        NumberSequenceKeypoint.new(0, 1),
+                        NumberSequenceKeypoint.new(0.85, 1 - PeakAlpha),
+                        NumberSequenceKeypoint.new(1, 1),
+                    })
+                end
+            else
+                SweepBand.Visible = false
+                SweepLine.Visible = false
+            end
+        end
+
+        --// Nodes drift and connect as the sweep front passes their threshold
+        local Nodes = SplashNodes
+        local Edges = SplashEdges
+        for _, Node in Nodes do
+            local X = Node.BX + math.sin(t * Node.Speed + Node.Phase) * Node.AmpX
+            local Y = Node.BY + math.cos(t * Node.Speed * 0.83 + Node.Phase * 1.7) * Node.AmpY
+            Node.X = X
+            Node.Y = Y
+            local Act = SplashSmooth((P - Node.Threshold) / 0.06)
+            local Twinkle = 0.62 + 0.38 * math.sin(t * Node.TwSpeed * 2.1 + Node.TwPhase)
+            local Alpha = SplashClamp(0.42 + Act * 0.48 * Twinkle, 0, 1)
+            local Radius = Node.Size * (0.88 + Act * 0.24)
+            if Node.Frame then
+                Node.Frame.Position = UDim2.fromOffset(X, Y)
+            end
+            if Node.Core then
+                local Diameter = Radius * 2
+                Node.Core.Size = UDim2.fromOffset(Diameter, Diameter)
+                Node.Core.BackgroundTransparency = 1 - Alpha
+            end
+            if Node.Glow then
+                local GlowRadius = Radius * (if Act > 0.05 then 4.4 else 2.6)
+                local GlowDiameter = GlowRadius * 2
+                Node.Glow.Size = UDim2.fromOffset(GlowDiameter, GlowDiameter)
+                Node.Glow.ImageTransparency = 1 - SplashClamp(0.34 * Alpha, 0, 1)
+            end
+            if Node.Big and Node.FlareH and Node.FlareV then
+                local FlareAlpha = SplashClamp(0.16 * Act * Twinkle, 0, 1)
+                local FlareLength = Radius * 4.2 * (0.6 + 0.4 * Twinkle)
+                Node.FlareH.Visible = Act > 0.01
+                Node.FlareV.Visible = Act > 0.01
+                Node.FlareH.Size = UDim2.fromOffset(FlareLength * 2, 1)
+                Node.FlareH.BackgroundTransparency = 1 - FlareAlpha
+                Node.FlareV.Size = UDim2.fromOffset(1, FlareLength * 1.5)
+                Node.FlareV.BackgroundTransparency = 1 - FlareAlpha
+            end
+            if Node.Ring then
+                if P >= Node.Threshold then
+                    if not Node.RingStart then
+                        Node.RingStart = t
+                    end
+                    local Age = t - Node.RingStart
+                    if Age >= 0 and Age < 0.4 then
+                        local RingK = SplashSmooth(Age / 0.4)
+                        local Diameter = 10 + 24 * RingK
+                        local RingAlpha = 0.45 * (1 - RingK)
+                        Node.Ring.Visible = true
+                        Node.Ring.Size = UDim2.fromOffset(Diameter, Diameter)
+                        if Node.RingStroke then
+                            Node.RingStroke.Transparency = 1 - RingAlpha
+                        end
+                    else
+                        Node.Ring.Visible = false
+                    end
+                elseif Node.Ring.Visible then
+                    Node.Ring.Visible = false
+                end
+            end
+        end
+
+        --// Edges follow their endpoints; activated edges brighten and twinkle
+        for _, Edge in Edges do
+            local A = Nodes[Edge.I]
+            local B = Nodes[Edge.J]
+            local Link = Edge.Frame
+            if A and B and Link then
+                local DX = B.X - A.X
+                local DY = B.Y - A.Y
+                local Length = math.sqrt(DX * DX + DY * DY)
+                local Active = SplashSmooth((P - Edge.Threshold) / 0.045)
+                local FadeBase = 0.055 + 0.03 * math.sin(t * 0.8 + Edge.TwPhase)
+                local Twinkle = 0.82 + 0.18 * math.sin(t * Edge.TwSpeed + Edge.TwPhase)
+                local Alpha = SplashClamp(FadeBase + Active * (0.34 * Twinkle), 0, 1)
+                Link.Position = UDim2.fromOffset((A.X + B.X) * 0.5, (A.Y + B.Y) * 0.5)
+                Link.Size = UDim2.fromOffset(math.max(Length, 0.1), if Active > 0.6 then 1.15 else 0.9)
+                Link.Rotation = math.deg(math.atan2(DY, DX))
+                Link.BackgroundTransparency = 1 - Alpha
+            end
+        end
+
+        --// Light pulses ride along connected edges
+        if t < 0.3 then
+            SplashNextPulse = 0.4
+        elseif P > 0.02 and P < 1.01 and t < SPLASH_FADE_START + 0.2 then
+            if t >= SplashNextPulse and SplashPulseRng then
+                local ActiveEdges = {}
+                for _, Edge in Edges do
+                    if Edge.Threshold <= P - 0.02 then
+                        table.insert(ActiveEdges, Edge)
+                    end
+                end
+                if #ActiveEdges > 0 then
+                    local Edge = ActiveEdges[math.floor(SplashPulseRng() * #ActiveEdges) + 1]
+                    local Reverse = SplashPulseRng() < 0.5
+                    local FromNode = if Reverse then Edge.J else Edge.I
+                    local ToNode = if Reverse then Edge.I else Edge.J
+                    local Duration = 0.8 + SplashPulseRng() * 0.55
+                    local Pulse = {
+                        Edge = Edge,
+                        From = FromNode,
+                        To = ToNode,
+                        Start = t,
+                        Duration = Duration,
+                    }
+                    CreatePulseVisuals(Pulse)
+                    table.insert(SplashPulses, Pulse)
+                end
+                SplashNextPulse = t + 0.22 + SplashPulseRng() * 0.35
+            end
+        end
+
+        for Index = #SplashPulses, 1, -1 do
+            local Pulse = SplashPulses[Index]
+            local U = (t - Pulse.Start) / Pulse.Duration
+            if U > 1 then
+                DestroyPulseVisuals(Pulse)
+                table.remove(SplashPulses, Index)
+            elseif U >= 0 then
+                local A = Nodes[Pulse.From]
+                local B = Nodes[Pulse.To]
+                if not A or not B then
+                    DestroyPulseVisuals(Pulse)
+                    table.remove(SplashPulses, Index)
+                else
+                    local UE = SplashEaseInOut(U)
+                    local PX = A.X + (B.X - A.X) * UE
+                    local PY = A.Y + (B.Y - A.Y) * UE
+                    local U0 = math.max(0, UE - 0.22)
+                    local TX = A.X + (B.X - A.X) * U0
+                    local TY = A.Y + (B.Y - A.Y) * U0
+                    local HeadAlpha = math.sqrt(math.max(0, math.sin(math.pi * math.min(1, U))))
+                    if Pulse.Trail then
+                        local DX = PX - TX
+                        local DY = PY - TY
+                        local TrailLength = math.sqrt(DX * DX + DY * DY)
+                        Pulse.Trail.Position = UDim2.fromOffset((TX + PX) * 0.5, (TY + PY) * 0.5)
+                        Pulse.Trail.Size = UDim2.fromOffset(math.max(TrailLength, 0.1), 1.4)
+                        Pulse.Trail.Rotation = math.deg(math.atan2(DY, DX))
+                        Pulse.Trail.BackgroundTransparency = 1 - SplashClamp(0.55 * HeadAlpha, 0, 1)
+                    end
+                    if Pulse.Glow then
+                        Pulse.Glow.Position = UDim2.fromOffset(PX, PY)
+                        Pulse.Glow.ImageTransparency = 1 - SplashClamp(0.95 * HeadAlpha, 0, 1)
+                    end
+                    if Pulse.Head then
+                        Pulse.Head.Position = UDim2.fromOffset(PX, PY)
+                        Pulse.Head.BackgroundTransparency = 1 - SplashClamp(0.98 * HeadAlpha, 0, 1)
+                    end
+                end
+            end
+        end
+
+        if FadeK > 0 then
+            Root.GroupTransparency = FadeK
+        end
+
+        if t >= SPLASH_FADE_START and not SplashRevealStarted then
+            SplashRevealStarted = true
+            if typeof(SplashRevealMain) ~= "function" then
+                ShowStartupSplashFallback()
+                return
+            end
+            local RevealOk, RevealErr = pcall(SplashRevealMain)
+            if not RevealOk then
+                warn("[doihi Library] Startup splash reveal failed: " .. tostring(RevealErr) .. " -- showing the window normally")
+                ShowStartupSplashFallback()
+                return
+            end
+            if SplashState ~= 1 or not SplashFrame or not SplashFrame.Parent then
+                return
+            end
+        end
+
+        if t >= SPLASH_FADE_END then
+            DestroySplashOverlay()
+            if not Library.Unloaded then
+                Library:DrainSplashReadyQueue()
+            end
+        end
+    end
+
+    local function StartStartupSplash()
+        if not WindowInfo.Splash or SplashState ~= 1 then
+            return
+        end
+        Library.WindowReady = false
+        if SplashFrame then
+            pcall(DestroySplashOverlay)
+            SplashState = 1
+        end
+
+        local Built, BuildErr = pcall(BuildStartupSplash)
+        if not Built then
+            warn("[doihi Library] Startup splash failed to build: " .. tostring(BuildErr) .. " -- showing the window normally")
+            ShowStartupSplashFallback()
+            return
+        end
+
+        if SplashRenderConnection then
+            local OldConnection = SplashRenderConnection
+            SplashRenderConnection = nil
+            pcall(function()
+                OldConnection:Disconnect()
+            end)
+        end
+
+        local ConnectOk, ConnectionOrErr = pcall(function()
+            return RunService.RenderStepped:Connect(function(DeltaTime: number)
+                if Library.Unloaded then
+                    return
+                end
+                local Ok, Err = pcall(UpdateSplash, DeltaTime)
+                if not Ok then
+                    warn("[doihi Library] Startup splash update failed: " .. tostring(Err) .. " -- showing the window normally")
+                    ShowStartupSplashFallback()
+                end
+            end)
+        end)
+        if not ConnectOk or not ConnectionOrErr then
+            warn("[doihi Library] Startup splash could not start: " .. tostring(ConnectionOrErr) .. " -- showing the window normally")
+            ShowStartupSplashFallback()
+            return
+        end
+
+        SplashRenderConnection = ConnectionOrErr
+        Library:GiveSignal(ConnectionOrErr)
+    end
+
+    Library._SplashCleanup = DestroySplashOverlay
 
     --// Shared tab selection box + indicator centering (measured from the actual icon) \\--
     local TabSelectBox
@@ -15933,6 +17185,7 @@ function Library:CreateWindow(WindowInfo)
                 CornerRadius = CornerRadius,
                 Parent = Fill,
             })
+            table.insert(PanelFills, Fill)
             return Fill
         end
 
@@ -16255,7 +17508,7 @@ function Library:CreateWindow(WindowInfo)
             Size = UDim2.fromOffset(0, 20),
             Parent = TitleHolder,
         })
-        TagsHolder.Visible = not IsCompact
+        TagsHolder.Visible = false --// Synapse: タグは常に非表示
         New("UIListLayout", {
             FillDirection = Enum.FillDirection.Horizontal,
             VerticalAlignment = Enum.VerticalAlignment.Center,
@@ -18678,6 +19931,10 @@ function Library:CreateWindow(WindowInfo)
         TitlePanel.BackgroundTransparency = Value
         ContentPanel.BackgroundTransparency = Value
         TabPanel.BackgroundTransparency = Value
+        --// 内側の黒塗りも一緒に調整 (1 で完全に透明)
+        for _, Fill in PanelFills do
+            Fill.BackgroundTransparency = Value
+        end
     end
 
     function Window:ShowTabInfo(Name, Description)
@@ -18826,7 +20083,7 @@ function Library:CreateWindow(WindowInfo)
                 Size = UDim2.fromScale(1, 1),
                 Text = Name,
                 TextSize = 16,
-                TextTransparency = 0.5,
+                TextTransparency = 0, --// Synapse: タブラベルを常に不透明に
                 TextXAlignment = Enum.TextXAlignment.Center,
                 Visible = false,
                 Parent = ButtonHolder,
@@ -18840,7 +20097,7 @@ function Library:CreateWindow(WindowInfo)
                     ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     Position = UDim2.fromScale(0.5, 0.5),
                     ScaleType = Enum.ScaleType.Fit,
-                    Size = UDim2.fromOffset(20, 20),
+                    Size = UDim2.fromOffset(24, 24), --// Synapse: アイコンを 24px に
                     ZIndex = 2,
                     Parent = ButtonHolder,
                 })
@@ -20229,7 +21486,7 @@ function Library:CreateWindow(WindowInfo)
                     AnchorPoint = Vector2.new(0, 0.5),
                     BackgroundTransparency = 1,
                     Image = SubIcon.Url,
-                    ImageColor3 = "WhiteColor",
+                    ImageColor3 = "TabIconColor",
                     ImageRectOffset = SubIcon.ImageRectOffset,
                     ImageRectSize = SubIcon.ImageRectSize,
                     ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
@@ -20686,7 +21943,7 @@ function Library:CreateWindow(WindowInfo)
             if SubIcon then
                 ButtonIcon = New("ImageLabel", {
                     Image = SubIcon.Url,
-                    ImageColor3 = "WhiteColor",
+                    ImageColor3 = "TabIconColor",
                     ImageRectOffset = SubIcon.ImageRectOffset,
                     ImageRectSize = SubIcon.ImageRectSize,
                     ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
@@ -21338,7 +22595,7 @@ function Library:CreateWindow(WindowInfo)
                 Size = UDim2.fromScale(1, 1),
                 Text = Name,
                 TextSize = 16,
-                TextTransparency = 0.5,
+                TextTransparency = 0, --// Synapse: タブラベルを常に不透明に
                 TextXAlignment = Enum.TextXAlignment.Center,
                 Visible = false,
                 Parent = ButtonHolder,
@@ -21352,7 +22609,7 @@ function Library:CreateWindow(WindowInfo)
                     ImageTransparency = TAB_ICON_IDLE_TRANSPARENCY,
                     Position = UDim2.fromScale(0.5, 0.5),
                     ScaleType = Enum.ScaleType.Fit,
-                    Size = UDim2.fromOffset(20, 20),
+                    Size = UDim2.fromOffset(24, 24), --// Synapse: アイコンを 24px に
                     ZIndex = 2,
                     Parent = ButtonHolder,
                 })
@@ -22128,7 +23385,7 @@ function Library:CreateWindow(WindowInfo)
                 table.insert(
                     Library.Corners,
                     New("UICorner", {
-                        CornerRadius = UDim.new(0, Library.CornerRadius),
+                        CornerRadius = UDim.new(1, 0), --// Synapse: プログレスバーはピル型
                         Parent = ProgressBar
                     })
                 )
@@ -22336,6 +23593,56 @@ function Library:CreateWindow(WindowInfo)
         end
     end
 
+    --// Splash reveal hooks: invoked by UpdateSplash once the constellation
+    --// finishes loading, or by the fallback path if the splash breaks.
+    SplashRevealMain = function()
+        if not Library.Toggled or Minimized then
+            pcall(DestroySplashOverlay)
+            if not Library.Unloaded then
+                Library:DrainSplashReadyQueue()
+            end
+            return
+        end
+        SplashInternalReveal = true
+        local Ok, Err = pcall(Window.Toggle, Window, true)
+        SplashInternalReveal = false
+        if not Ok then
+            error(Err, 0)
+        end
+    end
+
+    SplashShowMainInstant = function()
+        if MainFrame then
+            MainFrame.Visible = Library.Toggled and not Minimized
+        end
+        pcall(FadeWindow, MainFrame, nil, 1)
+    end
+
+    --// API: enable/disable the startup splash. Omitted/nil means off; true enables it.
+    function Window:SetSplash(Enabled: boolean?)
+        local IsEnabled = Enabled == true
+        WindowInfo.Splash = IsEnabled
+
+        if not IsEnabled then
+            if SplashState == 1 then
+                pcall(DestroySplashOverlay)
+                if typeof(SplashShowMainInstant) == "function" then
+                    pcall(SplashShowMainInstant)
+                end
+            elseif SplashState ~= 3 then
+                SplashState = 3
+            end
+
+            if not Library.WindowReady then
+                Library:DrainSplashReadyQueue()
+            end
+        elseif SplashState == 3 and not Library.WindowReady then
+            SplashState = 0
+        end
+
+        return Window
+    end
+
     --// [liquid-glass] visible bottom + vertical edge shorthooks, so the first
     --// show glows in while the fade-in is running; hidden cases fade straight out
     local function EnterAnimation(Inst, Visible)
@@ -22371,7 +23678,7 @@ function Library:CreateWindow(WindowInfo)
         end
 
         --// Window is still expanding; ignore hotkey toggles until reveal finishes
-        if SplashState == 1 then
+        if SplashState == 1 and not SplashInternalReveal then
             return
         end
 
@@ -22391,58 +23698,77 @@ function Library:CreateWindow(WindowInfo)
             Library.Toggled = not Library.Toggled
         end
 
-        if Library.Animations and Library.Animations.ToggleWindow == true then
-            local FadeTime = Library.WindowAnimationInfo.Time
-            Fading = true
-
-            if Library.Toggled then
-                --// SHOW: make visible first, then restore every GuiObject to its
-                --// cached transparency in a single pass (no extra shim tweens).
-                MainFrame.Visible = true
-                FadeWindow(MainFrame, nil, 1)
+        local SplashDeferred = false
+        if Library.Toggled and SplashState == 0 then
+            if Minimized or (WindowInfo.AutoMinimize and WindowInfo.Minimizable) then
+                SplashState = 3
             else
-                --// HIDE: snapshot + fade every GuiObject out exactly once; hide
-                --// after the fade. (No second FadeWindow at half-time.)
-                FadeWindow(MainFrame, nil, 1)
+                SplashState = 1
+                SplashDeferred = true
+                StartStartupSplash()
             end
+        elseif not Library.Toggled and SplashState == 1 then
+            pcall(DestroySplashOverlay)
+        end
 
-            --// [liquid-glass] rotate off-axis slightly while visible: SheetTitle &
-            --// glass cards use UIGradient, which renders slightly better tilted
-            for _, Inst in ShadowElements do
-                if Inst then
-                    ShadowExpandAndRotate(Inst)
-                end
-            end
-            --// [liquid-glass] GB.Holder is the translucent glass you see in the docks
-            do
-                local HolderCandidate = nil
-                local Success, Err = pcall(function()
-                    HolderCandidate = GB and GB.Holder
-                end)
-                if Success and HolderCandidate then
-                    HolderCandidate.BackgroundTransparency = 0.5
-                end
-            end
+        if not SplashDeferred then
+            if Library.Animations and Library.Animations.ToggleWindow == true then
+                local FadeTime = Library.WindowAnimationInfo.Time
+                Fading = true
 
-            task.delay(FadeTime, function()
-                Fading = false
-                if not Library.Toggled then
-                    --// After the fade-out finished, actually hide the frame.
-                    MainFrame.Visible = false
+                if Library.Toggled then
+                    --// SHOW: make visible first, then restore every GuiObject to its
+                    --// cached transparency in a single pass (no extra shim tweens).
+                    MainFrame.Visible = true
+                    FadeWindow(MainFrame, nil, 1)
+                else
+                    --// HIDE: snapshot + fade every GuiObject out exactly once; hide
+                    --// after the fade. (No second FadeWindow at half-time.)
+                    FadeWindow(MainFrame, nil, 1)
                 end
-                if MiniFrame then
-                    MiniFrame.Visible = Library.Toggled and Minimized
-                end
-                if PendingToggle ~= nil then
-                    local Next = PendingToggle
-                    PendingToggle = nil
-                    if Next ~= Library.Toggled then
-                        Window:Toggle(Next)
+
+                --// [liquid-glass] rotate off-axis slightly while visible: SheetTitle &
+                --// glass cards use UIGradient, which renders slightly better tilted
+                for _, Inst in ShadowElements do
+                    if Inst then
+                        ShadowExpandAndRotate(Inst)
                     end
                 end
-            end)
-        else
-            MainFrame.Visible = Library.Toggled
+                --// [liquid-glass] GB.Holder is the translucent glass you see in the docks
+                do
+                    local HolderCandidate = nil
+                    local Success, Err = pcall(function()
+                        HolderCandidate = GB and GB.Holder
+                    end)
+                    if Success and HolderCandidate then
+                        HolderCandidate.BackgroundTransparency = 0.5
+                    end
+                end
+
+                task.delay(FadeTime, function()
+                    Fading = false
+                    if not Library.Toggled then
+                        --// After the fade-out finished, actually hide the frame.
+                        MainFrame.Visible = false
+                    end
+                    if MiniFrame then
+                        MiniFrame.Visible = Library.Toggled and Minimized
+                    end
+                    if PendingToggle ~= nil then
+                        local Next = PendingToggle
+                        PendingToggle = nil
+                        if Next ~= Library.Toggled then
+                            Window:Toggle(Next)
+                        end
+                    end
+                end)
+            else
+                MainFrame.Visible = Library.Toggled
+            end
+        end
+
+        if Library.Toggled and not SplashDeferred and not Library.WindowReady and SplashState ~= 1 then
+            Library:DrainSplashReadyQueue()
         end
 
         if WindowInfo.UnlockMouseWhileOpen then
@@ -22481,6 +23807,10 @@ function Library:CreateWindow(WindowInfo)
 
     function Library:Toggle(Value: boolean?)
         return Window:Toggle(Value)
+    end
+
+    function Library:SetSplash(Enabled: boolean?)
+        return Window:SetSplash(Enabled)
     end
 
     if WindowInfo.EnableSidebarResize then
@@ -23593,6 +24923,7 @@ function Library:CreateUnsupportedScreen(Info)
     local Window = Library:CreateWindow({
         Title = Title,
         Icon = Info.Icon,
+        Splash = false,
         Footer = Info.Footer ~= nil and Info.Footer or Library.Footer,
         --// Chrome inherits from the real script so the gate matches its look;
         --// colours come from the active Library.Scheme (set the theme first).
@@ -23714,6 +25045,12 @@ Library:GiveSignal(Teams.ChildAdded:Connect(OnTeamChange))
 Library:GiveSignal(Teams.ChildRemoved:Connect(OnTeamChange))
 
 function Library:Unload()
+    local SplashCleanup = Library._SplashCleanup
+    Library._SplashCleanup = nil
+    if SplashCleanup then
+        pcall(SplashCleanup)
+    end
+
     Library.Unloaded = true
     --// Drop any deferred callbacks so they don't run after the unload
     Library.SplashReadyQueue = {}
