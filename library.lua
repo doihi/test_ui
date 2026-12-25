@@ -165,7 +165,11 @@ do
             end
         end
 
-        AssetData.Id = AssetID
+        --// Downloads now finish in the background; don't cache the broken
+        --// rbxassetid://0 fallback (GlowTexture) before its file arrives
+        if not (AssetData.RobloxId == 0 and AssetID == "rbxassetid://0") then
+            AssetData.Id = AssetID
+        end
         return AssetID
     end
 
@@ -189,8 +193,16 @@ do
         return success, errorMessage
     end
 
-    for AssetName, _ in CustomImageManagerAssets do
-        CustomImageManager.DownloadAsset(AssetName)
+    --// Only assets without a valid Roblox id (GlowTexture) need downloading;
+    --// the rest resolve instantly via rbxassetid and only touch the local
+    --// cache if a file already exists. Downloads run in the background.
+    for AssetName, AssetData in CustomImageManagerAssets do
+        if AssetData.RobloxId == 0 then
+            local Name = AssetName
+            task.spawn(function()
+                CustomImageManager.DownloadAsset(Name)
+            end)
+        end
     end
 end
 
@@ -1883,6 +1895,14 @@ local function FillInstance(Table: { [string]: any }, Instance: GuiObject)
     end
 end
 
+--// Cooperative build budget: building a window + thousands of elements in a
+--// single frame freezes the client on huge scripts. New() yields once every
+--// N instances so construction spreads across frames (the splash covers the
+--// startup window). The splash's own per-frame update opts out via the flag.
+local InstanceBudgetCounter = 0
+local InstanceBudgetLimit = 40
+local SplashUpdating = false
+
 local function New(ClassName: string, Properties: { [string]: any }): any
     --// [liquid-glass] real UIStroke instances are back: the specular hairline
     --// rim is the core of the glass material, and all of the library's existing
@@ -1901,14 +1921,13 @@ local function New(ClassName: string, Properties: { [string]: any }): any
         end)
     end
 
-    if InstanceGG:IsA("TextButton") or InstanceGG:IsA("ImageButton") then
-        local ClickScale = InstanceGG:FindFirstChild("ObsidianClickScale")
-        if not ClickScale then
-            ClickScale = Instance.new("UIScale")
-            ClickScale.Name = "ObsidianClickScale"
-            ClickScale.Scale = 1
-            ClickScale.Parent = InstanceGG
-        end
+    --// ClassName string check avoids two engine IsA calls per instance; a
+    --// freshly created button never has a ClickScale child yet
+    if ClassName == "TextButton" or ClassName == "ImageButton" then
+        local ClickScale = Instance.new("UIScale")
+        ClickScale.Name = "ObsidianClickScale"
+        ClickScale.Scale = 1
+        ClickScale.Parent = InstanceGG
         InstanceGG.Activated:Connect(function()
             if not (Library.Animations and Library.Animations.ButtonClick) then
                 return
@@ -1918,6 +1937,14 @@ local function New(ClassName: string, Properties: { [string]: any }): any
             Down:Play()
             Down.Completed:Once(function() Up:Play() end)
         end)
+    end
+
+    if not SplashUpdating then
+        InstanceBudgetCounter += 1
+        if InstanceBudgetCounter >= InstanceBudgetLimit then
+            InstanceBudgetCounter = 0
+            task.wait()
+        end
     end
 
     return InstanceGG
@@ -15725,6 +15752,7 @@ function Library:CreateWindow(WindowInfo)
     local SplashNodes = {}
     local SplashEdges = {}
     local SplashPulses = {}
+    local SplashPulsePool = {} -- // reused pulse visuals (avoid create/destroy churn)
     local SplashPulseRng = nil
     local SplashNextPulse = 0.4
     local SplashLastPercent = -1
@@ -15849,6 +15877,7 @@ function Library:CreateWindow(WindowInfo)
         SplashNodes = {}
         SplashEdges = {}
         SplashPulses = {}
+        SplashPulsePool = {}
         SplashPulseRng = SplashRNG(555)
         SplashNextPulse = 0.4
         SplashLastPercent = -1
@@ -16042,8 +16071,8 @@ function Library:CreateWindow(WindowInfo)
         Refs.Constellation = Constellation
 
         --// Generate the star field (deterministic, left-to-right threshold map)
-        local NodeTarget = if Library.IsMobile then 18 else 30
-        local MaxEdges = if Library.IsMobile then 30 else 52
+        local NodeTarget = if Library.IsMobile then 16 else 24
+        local MaxEdges = if Library.IsMobile then 24 else 40
         local NodeRng = SplashRNG(913)
         local Nodes = {}
         local Guard = 0
@@ -16154,16 +16183,6 @@ function Library:CreateWindow(WindowInfo)
                 ZIndex = 2,
                 Parent = Constellation,
             })
-            --// Fade the line ends toward the node cores so links melt into stars
-            New("UIGradient", {
-                Color = ColorSequence.new(White, White),
-                Transparency = NumberSequence.new({
-                    NumberSequenceKeypoint.new(0, 0.5),
-                    NumberSequenceKeypoint.new(0.5, 0.08),
-                    NumberSequenceKeypoint.new(1, 0.5),
-                }),
-                Parent = Link,
-            })
             table.insert(Edges, {
                 I = Pair.I,
                 J = Pair.J,
@@ -16251,24 +16270,6 @@ function Library:CreateWindow(WindowInfo)
                 Parent = Glow,
             })
             Node.Glow = Glow
-
-            --// Mid glow layer: three stepped discs (outer/mid/inner) approach a
-            --// radial falloff far better than two hard-edged circles.
-            local GlowMid = New("Frame", {
-                Name = "StarGlowMid",
-                BackgroundColor3 = White,
-                BackgroundTransparency = 1,
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromOffset(0, 0),
-                ZIndex = 2,
-                Parent = Star,
-            })
-            New("UICorner", {
-                CornerRadius = UDim.new(1, 0),
-                Parent = GlowMid,
-            })
-            Node.GlowMid = GlowMid
 
             local GlowInner = New("Frame", {
                 Name = "StarGlowInner",
@@ -16608,6 +16609,7 @@ function Library:CreateWindow(WindowInfo)
         SplashNodes = {}
         SplashEdges = {}
         SplashPulses = {}
+        SplashPulsePool = {}
         SplashPulseRng = nil
         SplashRefs = {}
         SplashElapsed = 0
@@ -16643,20 +16645,47 @@ function Library:CreateWindow(WindowInfo)
     end
 
     local function DestroyPulseVisuals(Pulse)
-        for _, Key in ipairs({ "Trail", "Glow", "GlowOuter", "Head" }) do
-            local Object = Pulse[Key]
-            if Object then
-                pcall(function()
-                    Object:Destroy()
-                end)
-                Pulse[Key] = nil
+        --// Return visuals to the pool instead of destroying them; pulses spawn
+        --// several times per second and instance churn adds up over a splash
+        local Set = {
+            Trail = Pulse.Trail,
+            Glow = Pulse.Glow,
+            GlowOuter = Pulse.GlowOuter,
+            Head = Pulse.Head,
+        }
+        if #SplashPulsePool < 6 and Set.Trail and Set.Glow and Set.Head then
+            for _, Object in pairs(Set) do
+                if Object then
+                    Object.Visible = false
+                    Object.BackgroundTransparency = 1
+                end
+            end
+            table.insert(SplashPulsePool, Set)
+        else
+            for _, Object in pairs(Set) do
+                if Object then
+                    pcall(function()
+                        Object:Destroy()
+                    end)
+                end
             end
         end
+        Pulse.Trail, Pulse.Glow, Pulse.GlowOuter, Pulse.Head = nil, nil, nil, nil
     end
 
     local function CreatePulseVisuals(Pulse)
         local Constellation = SplashRefs.Constellation
         if not Constellation then
+            return
+        end
+        if #SplashPulsePool > 0 then
+            local Set = table.remove(SplashPulsePool)
+            Pulse.Trail, Pulse.Glow, Pulse.GlowOuter, Pulse.Head = Set.Trail, Set.Glow, Set.GlowOuter, Set.Head
+            for _, Object in ipairs({ Pulse.Trail, Pulse.Glow, Pulse.GlowOuter, Pulse.Head }) do
+                if Object then
+                    Object.Visible = true
+                end
+            end
             return
         end
         local White = Color3.new(1, 1, 1)
@@ -16931,7 +16960,7 @@ function Library:CreateWindow(WindowInfo)
                     SplashSweepMode = "burst"
                     SplashSweepBurstValue = -1
                 end
-                local Quantized = math.floor(BurstT * 200 + 0.5) / 200
+                local Quantized = math.floor(BurstT * 40 + 0.5) / 40
                 if Quantized ~= SplashSweepBurstValue then
                     SplashSweepBurstValue = Quantized
                     local PeakAlpha = 0.10 * (1 - BurstT)
@@ -16986,11 +17015,6 @@ function Library:CreateWindow(WindowInfo)
                 local GlowDiameter = Radius * (if Act > 0.05 then 8.0 else 5.0)
                 Node.Glow.Size = UDim2.fromOffset(GlowDiameter, GlowDiameter)
                 Node.Glow.BackgroundTransparency = 1 - SplashClamp(0.06 * Alpha, 0, 1)
-            end
-            if Node.GlowMid then
-                local MidDiameter = Radius * (if Act > 0.05 then 5.0 else 3.5)
-                Node.GlowMid.Size = UDim2.fromOffset(MidDiameter, MidDiameter)
-                Node.GlowMid.BackgroundTransparency = 1 - SplashClamp(0.10 * Alpha, 0, 1)
             end
             if Node.GlowInner then
                 local InnerDiameter = Radius * (if Act > 0.05 then 3.2 else 2.6)
@@ -17187,7 +17211,9 @@ function Library:CreateWindow(WindowInfo)
                 if Library.Unloaded then
                     return
                 end
+                SplashUpdating = true
                 local Ok, Err = pcall(UpdateSplash, DeltaTime)
+                SplashUpdating = false
                 if not Ok then
                     warn("[doihi Library] Startup splash update failed: " .. tostring(Err) .. " -- showing the window normally")
                     ShowStartupSplashFallback()
