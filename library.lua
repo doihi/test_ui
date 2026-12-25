@@ -15872,8 +15872,9 @@ function Library:CreateWindow(WindowInfo)
 
         local Root = New("CanvasGroup", {
             Name = "StartupSplash",
-            BackgroundColor3 = Color3.fromRGB(7, 10, 18),
+            BackgroundColor3 = Color3.fromRGB(10, 14, 24),
             BackgroundTransparency = 0,
+            GroupTransparency = 0,
             BorderSizePixel = 0,
             Position = UDim2.fromScale(0, 0),
             Size = UDim2.fromScale(1, 1),
@@ -15885,8 +15886,8 @@ function Library:CreateWindow(WindowInfo)
         Refs.Root = Root
         New("UIGradient", {
             Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(7, 10, 18)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 16, 28)),
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(10, 14, 24)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 21, 36)),
             }),
             Rotation = 90,
             Parent = Root,
@@ -15917,7 +15918,7 @@ function Library:CreateWindow(WindowInfo)
         local OrbFalloff = { 1, 0.86, 0.68, 0.50, 0.34, 0.22, 0.13, 0.07, 0.03 }
         local OrbRefs = {}
         local function AddOrb(X: number, Y: number, Radius: number, Color: Color3, Transparency: number)
-            local BaseAlpha = (1 - Transparency) * 0.18
+            local BaseAlpha = (1 - Transparency) * 0.22
             for Layer = 1, #OrbFalloff do
                 local LayerRadius = Radius * (0.55 + (Layer - 1) * 0.17)
                 local LayerAlpha = BaseAlpha * OrbFalloff[Layer]
@@ -16074,7 +16075,7 @@ function Library:CreateWindow(WindowInfo)
 
         local Panel = New("Frame", {
             Name = "SplashPanel",
-            BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundColor3 = Color3.fromRGB(8, 11, 20),
             BackgroundTransparency = 1,
             ClipsDescendants = true,
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -16109,6 +16110,9 @@ function Library:CreateWindow(WindowInfo)
             Parent = Panel,
         })
         New("UIGradient", {
+            --// Explicit white->white: the default gradient color fades to black
+            --// and would multiply-darken anything using Transparency alone
+            Color = ColorSequence.new(White, White),
             Transparency = NumberSequence.new({
                 NumberSequenceKeypoint.new(0, 0.90),
                 NumberSequenceKeypoint.new(0.35, 0.975),
@@ -16132,6 +16136,7 @@ function Library:CreateWindow(WindowInfo)
             Parent = Panel,
         })
         New("UIGradient", {
+            Color = ColorSequence.new(White, White),
             Transparency = NumberSequence.new({
                 NumberSequenceKeypoint.new(0, 1),
                 NumberSequenceKeypoint.new(0.5, 0.94),
@@ -16141,10 +16146,12 @@ function Library:CreateWindow(WindowInfo)
         })
         Refs.DiagSheen = DiagSheen
 
+        --// GroupTransparency stays 0: the intro fade is driven per-element in
+        --// UpdateSplash, so brightness never depends on group texture blending
         local Canvas = New("CanvasGroup", {
             Name = "SplashCanvas",
             BackgroundTransparency = 1,
-            GroupTransparency = 1,
+            GroupTransparency = 0,
             Position = UDim2.fromScale(0, 0),
             Size = UDim2.fromScale(1, 1),
             ZIndex = 3,
@@ -16277,6 +16284,7 @@ function Library:CreateWindow(WindowInfo)
             })
             --// Fade the line ends toward the node cores so links melt into stars
             New("UIGradient", {
+                Color = ColorSequence.new(White, White),
                 Transparency = NumberSequence.new({
                     NumberSequenceKeypoint.new(0, 0.5),
                     NumberSequenceKeypoint.new(0.5, 0.08),
@@ -16474,8 +16482,8 @@ function Library:CreateWindow(WindowInfo)
                     NumberSequenceKeypoint.new(0.5, 0.15),
                     NumberSequenceKeypoint.new(1, 1),
                 })
-                New("UIGradient", { Transparency = FlareFade, Parent = Node.FlareH })
-                New("UIGradient", { Transparency = FlareFade, Rotation = 90, Parent = Node.FlareV })
+                New("UIGradient", { Color = ColorSequence.new(White, White), Transparency = FlareFade, Parent = Node.FlareH })
+                New("UIGradient", { Color = ColorSequence.new(White, White), Transparency = FlareFade, Rotation = 90, Parent = Node.FlareV })
             end
         end
 
@@ -16792,6 +16800,7 @@ function Library:CreateWindow(WindowInfo)
         })
         --// Trail fades toward its tail; a uniform bar looked like a solid streak
         New("UIGradient", {
+            Color = ColorSequence.new(White, White),
             Transparency = NumberSequence.new({
                 NumberSequenceKeypoint.new(0, 1),
                 NumberSequenceKeypoint.new(0.7, 0.30),
@@ -16878,10 +16887,12 @@ function Library:CreateWindow(WindowInfo)
             Refs.BackdropScale.Scale = math.max(Vp.X / 1920, Vp.Y / 1080)
         end
         if Refs.Canvas then
-            Refs.Canvas.GroupTransparency = 1 - IntroK
+            --// Kept at 0 every frame: intro fading is per-element below, so a
+            --// stuck/blended group texture can never dim the loading contents
+            Refs.Canvas.GroupTransparency = 0
         end
         if Refs.Panel then
-            Refs.Panel.BackgroundTransparency = 1 - 0.62 * IntroK
+            Refs.Panel.BackgroundTransparency = 1 - 0.50 * IntroK
         end
         if Refs.PanelStroke then
             Refs.PanelStroke.Transparency = 1 - IntroK
@@ -16917,11 +16928,11 @@ function Library:CreateWindow(WindowInfo)
         end
 
         --// Staggered content entrance (logo -> title -> subtitle -> track)
-        local LogoK = SplashSmooth(t / 0.45)
-        local TitleK = SplashSmooth((t - 0.06) / 0.35)
-        local SubtitleK = SplashSmooth((t - 0.16) / 0.35)
-        local TrackK = SplashSmooth((t - 0.24) / 0.40)
-        local PercentK = SplashSmooth((t - 0.32) / 0.35)
+        local LogoK = SplashSmooth(t / 0.45) * IntroK
+        local TitleK = SplashSmooth((t - 0.06) / 0.35) * IntroK
+        local SubtitleK = SplashSmooth((t - 0.16) / 0.35) * IntroK
+        local TrackK = SplashSmooth((t - 0.24) / 0.40) * IntroK
+        local PercentK = SplashSmooth((t - 0.32) / 0.35) * IntroK
         if Refs.Logo then
             Refs.Logo.BackgroundTransparency = 1 - 0.42 * LogoK
         end
@@ -17037,6 +17048,8 @@ function Library:CreateWindow(WindowInfo)
         local SweepLine = Refs.SweepLine
         local SweepGradient = Refs.SweepGradient
         if SweepBand and SweepLine and SweepGradient then
+            SweepBand.BackgroundTransparency = 1 - IntroK
+            SweepLine.BackgroundTransparency = 1 - IntroK
             --// Burst lasts 0.60s so it finishes inside the hold window (the old
             --// 1.1s burst was cut off mid-flight by the fade)
             local BurstT = (t - SPLASH_LOAD_END) / 0.60
@@ -17112,6 +17125,7 @@ function Library:CreateWindow(WindowInfo)
             if Y > 158 and Y < 206 then
                 Alpha *= 0.75
             end
+            Alpha *= IntroK
             local Radius = Node.Size * (0.75 + 0.37 * Pop)
             if Node.Frame then
                 Node.Frame.Position = UDim2.fromOffset(X, Y)
@@ -17183,7 +17197,7 @@ function Library:CreateWindow(WindowInfo)
                 local Twinkle = 0.82 + 0.18 * math.sin(t * Edge.TwSpeed + Edge.TwPhase)
                 --// Near-invisible dormant links: the network visibly grows with
                 --// the sweep instead of being pre-drawn across the whole panel
-                local Alpha = SplashClamp(0.012 + Active * (0.38 * Twinkle), 0, 1)
+                local Alpha = SplashClamp((0.012 + Active * (0.38 * Twinkle)) * IntroK, 0, 1)
                 Link.Position = UDim2.fromOffset((A.X + B.X) * 0.5, (A.Y + B.Y) * 0.5)
                 Link.Size = UDim2.fromOffset(math.max(Length, 0.1), if Active > 0.6 then 1.15 else 0.7)
                 Link.Rotation = math.deg(math.atan2(DY, DX))
@@ -17241,7 +17255,7 @@ function Library:CreateWindow(WindowInfo)
                     local U0 = math.max(0, UE - 0.22)
                     local TX = A.X + (B.X - A.X) * U0
                     local TY = A.Y + (B.Y - A.Y) * U0
-                    local HeadAlpha = math.sqrt(math.max(0, math.sin(math.pi * math.min(1, U))))
+                    local HeadAlpha = math.sqrt(math.max(0, math.sin(math.pi * math.min(1, U)))) * IntroK
                     if Pulse.Trail then
                         local DX = PX - TX
                         local DY = PY - TY
@@ -17267,9 +17281,9 @@ function Library:CreateWindow(WindowInfo)
             end
         end
 
-        if FadeK > 0 then
-            Root.GroupTransparency = FadeK
-        end
+        --// Always assigned (not only while fading) so the group texture can
+        --// never sit at a leftover transparency during loading
+        Root.GroupTransparency = FadeK
 
         if t >= SPLASH_FADE_START and not SplashRevealStarted then
             SplashRevealStarted = true
