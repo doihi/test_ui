@@ -15870,10 +15870,14 @@ function Library:CreateWindow(WindowInfo)
         local White = Color3.new(1, 1, 1)
         local TwoPi = math.pi * 2
 
+        --// Fully transparent root: no fullscreen background at all, only the
+        --// splash panel floats over the game scene. (A UIGradient on this
+        --// CanvasGroup would also multiply the whole group texture dark, so
+        --// there is intentionally no gradient/background frame here.)
         local Root = New("CanvasGroup", {
             Name = "StartupSplash",
             BackgroundColor3 = Color3.fromRGB(10, 14, 24),
-            BackgroundTransparency = 0,
+            BackgroundTransparency = 1,
             GroupTransparency = 0,
             BorderSizePixel = 0,
             Position = UDim2.fromScale(0, 0),
@@ -15884,153 +15888,6 @@ function Library:CreateWindow(WindowInfo)
         })
         SplashFrame = Root
         Refs.Root = Root
-        --// The backdrop gradient lives on its own Frame, NOT on the Root
-        --// CanvasGroup: a UIGradient parented to a CanvasGroup multiplies the
-        --// ENTIRE group texture (children included), which made the whole
-        --// splash render at ~10% brightness despite every transparency
-        --// value being correct. On a plain Frame it tints only the background.
-        local RootBg = New("Frame", {
-            Name = "SplashRootBg",
-            BackgroundColor3 = White,
-            BackgroundTransparency = 0,
-            BorderSizePixel = 0,
-            Position = UDim2.fromScale(0, 0),
-            Size = UDim2.fromScale(1, 1),
-            ZIndex = 0,
-            Parent = Root,
-        })
-        New("UIGradient", {
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(10, 14, 24)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 21, 36)),
-            }),
-            Rotation = 90,
-            Parent = RootBg,
-        })
-
-        --// Blurred backdrop: cover-scaled 1920x1080 stage with tinted orbs + bokeh
-        local Backdrop = New("Frame", {
-            Name = "SplashBackdrop",
-            BackgroundTransparency = 1,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5),
-            Size = UDim2.fromOffset(1920, 1080),
-            ZIndex = 1,
-            Parent = Root,
-        })
-        local BackdropScale = New("UIScale", {
-            Name = "SplashBackdropScale",
-            Scale = 1,
-            Parent = Backdrop,
-        })
-        Refs.Backdrop = Backdrop
-        Refs.BackdropScale = BackdropScale
-
-        --// Pure UI glows (no image assets): nine stacked translucent circles
-        --// with a gaussian-ish falloff approximate a radial gradient; with only
-        --// three hard discs the contour rings of each layer stay visible.
-        --// The orbs also drift very slowly so the backdrop never looks frozen.
-        local OrbFalloff = { 1, 0.86, 0.68, 0.50, 0.34, 0.22, 0.13, 0.07, 0.03 }
-        local OrbRefs = {}
-        local function AddOrb(X: number, Y: number, Radius: number, Color: Color3, Transparency: number)
-            local BaseAlpha = (1 - Transparency) * 0.22
-            for Layer = 1, #OrbFalloff do
-                local LayerRadius = Radius * (0.55 + (Layer - 1) * 0.17)
-                local LayerAlpha = BaseAlpha * OrbFalloff[Layer]
-                local Orb = New("Frame", {
-                    Name = "SplashOrb",
-                    BackgroundColor3 = Color,
-                    BackgroundTransparency = 1 - SplashClamp(LayerAlpha, 0, 1),
-                    AnchorPoint = Vector2.new(0.5, 0.5),
-                    Position = UDim2.fromOffset(X, Y),
-                    Size = UDim2.fromOffset(LayerRadius * 2, LayerRadius * 2),
-                    ZIndex = 1,
-                    Parent = Backdrop,
-                })
-                New("UICorner", {
-                    CornerRadius = UDim.new(1, 0),
-                    Parent = Orb,
-                })
-                table.insert(OrbRefs, {
-                    Frame = Orb,
-                    BX = X,
-                    BY = Y,
-                    Phase = (X + Y) * 0.01,
-                })
-            end
-        end
-        AddOrb(330, 800, 360, Color3.fromRGB(26, 132, 255), 0.45)
-        AddOrb(1570, 250, 430, Color3.fromRGB(126, 74, 255), 0.48)
-        AddOrb(1700, 880, 300, Color3.fromRGB(220, 66, 150), 0.72)
-        AddOrb(360, 190, 290, Color3.fromRGB(32, 204, 190), 0.70)
-        AddOrb(960, 600, 520, Color3.fromRGB(40, 72, 165), 0.70)
-        Refs.Orbs = OrbRefs
-
-        local BokehPalette = {
-            Color3.fromRGB(100, 180, 255),
-            Color3.fromRGB(170, 130, 255),
-            Color3.fromRGB(255, 120, 200),
-            Color3.fromRGB(90, 230, 220),
-            Color3.fromRGB(255, 200, 120),
-        }
-        local BokehRng = SplashRNG(77)
-        local BokehRefs = {}
-        for _ = 1, 14 do
-            local Radius = 14 + BokehRng() * 34
-            local Side = BokehRng()
-            local CX
-            if Side < 0.35 then
-                CX = 40 + BokehRng() * 380
-            elseif Side < 0.7 then
-                CX = 1480 + BokehRng() * 400
-            else
-                CX = 300 + BokehRng() * 1320
-            end
-            local CY = 60 + BokehRng() * 960
-            if CX > 520 and CX < 1400 and CY > 280 and CY < 800 then
-                if BokehRng() < 0.5 then
-                    CY = 40 + BokehRng() * 190
-                else
-                    CY = 840 + BokehRng() * 200
-                end
-            end
-            local Color = BokehPalette[math.floor(BokehRng() * #BokehPalette) + 1]
-            local Alpha = 0.05 + BokehRng() * 0.09
-            --// Four layered discs per bokeh ball (core -> soft halo) plus a
-            --// slow drift/twinkle in UpdateSplash; a single hard disc reads
-            --// as a flat confetti dot against the dark backdrop.
-            local BokehEntry = {
-                Frames = {},
-                BX = CX,
-                BY = CY,
-                Phase = BokehRng() * TwoPi,
-            }
-            local BokehLayers = { { 1, 1 }, { 1.35, 0.6 }, { 1.75, 0.32 }, { 2.2, 0.14 } }
-            for _, LayerSpec in ipairs(BokehLayers) do
-                local LayerRadius = Radius * LayerSpec[1]
-                local LayerTransparency = 1 - SplashClamp(Alpha * LayerSpec[2], 0, 1)
-                local Circle = New("Frame", {
-                    Name = "SplashBokeh",
-                    BackgroundColor3 = Color,
-                    BackgroundTransparency = LayerTransparency,
-                    AnchorPoint = Vector2.new(0.5, 0.5),
-                    Position = UDim2.fromOffset(CX, CY),
-                    Size = UDim2.fromOffset(LayerRadius * 2, LayerRadius * 2),
-                    ZIndex = 2,
-                    Parent = Backdrop,
-                })
-                New("UICorner", {
-                    CornerRadius = UDim.new(1, 0),
-                    Parent = Circle,
-                })
-                table.insert(BokehEntry.Frames, {
-                    Frame = Circle,
-                    BaseTransparency = LayerTransparency,
-                })
-            end
-            table.insert(BokehRefs, BokehEntry)
-        end
-        Refs.Bokeh = BokehRefs
 
         local Holder = New("Frame", {
             Name = "SplashHolder",
@@ -16898,9 +16755,6 @@ function Library:CreateWindow(WindowInfo)
         if Refs.Scale then
             Refs.Scale.Scale = BaseScale * (0.970 + 0.030 * IntroK + 0.014 * CompleteK + 0.018 * FadeK)
         end
-        if Refs.BackdropScale then
-            Refs.BackdropScale.Scale = math.max(Vp.X / 1920, Vp.Y / 1080)
-        end
         if Refs.Canvas then
             --// Kept at 0 every frame: intro fading is per-element below, so a
             --// stuck/blended group texture can never dim the loading contents
@@ -16918,28 +16772,6 @@ function Library:CreateWindow(WindowInfo)
             end
         elseif Refs.Halo then
             Refs.Halo.Transparency = 1 - (0.04 + 0.22 * CompleteK) * IntroK
-        end
-
-        --// Backdrop life: orbs breathe/drift slowly, bokeh drifts and twinkles
-        if Refs.Orbs then
-            for _, Orb in ipairs(Refs.Orbs) do
-                Orb.Frame.Position = UDim2.fromOffset(
-                    Orb.BX + math.sin(t * 0.07 + Orb.Phase) * 10,
-                    Orb.BY + math.cos(t * 0.05 + Orb.Phase * 1.3) * 8
-                )
-            end
-        end
-        if Refs.Bokeh then
-            for _, Bokeh in ipairs(Refs.Bokeh) do
-                local BX = Bokeh.BX + math.sin(t * 0.10 + Bokeh.Phase) * 7
-                local BY = Bokeh.BY + math.cos(t * 0.08 + Bokeh.Phase * 1.3) * 6
-                local Tw = 0.85 + 0.30 * math.sin(t * 0.5 + Bokeh.Phase)
-                for _, Layer in ipairs(Bokeh.Frames) do
-                    Layer.Frame.Position = UDim2.fromOffset(BX, BY)
-                    Layer.Frame.BackgroundTransparency = SplashClamp(
-                        1 - (1 - Layer.BaseTransparency) * Tw, 0, 1)
-                end
-            end
         end
 
         --// Staggered content entrance (logo -> title -> subtitle -> track)
