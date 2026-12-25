@@ -15736,7 +15736,6 @@ function Library:CreateWindow(WindowInfo)
     local SplashStatusShown = "インターフェースを準備しています"
     local SplashStatusAlpha = 0
     local SplashStatusPhase = "in" -- "out" | "in" | "idle"
-    local SplashDebugTimer = 0 -- // TEMP DEBUG: remove after dimming diagnosis
 
     local SPLASH_W = 880
     local SPLASH_H = 270
@@ -15885,35 +15884,28 @@ function Library:CreateWindow(WindowInfo)
         })
         SplashFrame = Root
         Refs.Root = Root
-        --// TEMP DEBUG overlay (sibling of Root in ScreenGui, so it stays on top
-        --// and bright even if Root itself is being dimmed): reports the live
-        --// transparency values during loading. Remove after diagnosis.
-        local DebugOk, DebugLabel = pcall(function()
-            return New("TextLabel", {
-                Name = "SplashDebug",
-                BackgroundColor3 = Color3.new(0, 0, 0),
-                BackgroundTransparency = 0.35,
-                Position = UDim2.fromOffset(8, 44),
-                Size = UDim2.fromOffset(560, 110),
-                Text = "splash debug...",
-                TextColor3 = White,
-                TextSize = 13,
-                FontFace = Font.fromEnum(Enum.Font.Code),
-                TextXAlignment = Enum.TextXAlignment.Left,
-                TextYAlignment = Enum.TextYAlignment.Top,
-                Parent = ScreenGui,
-            })
-        end)
-        if DebugOk and DebugLabel then
-            Refs.DebugLabel = DebugLabel
-        end
+        --// The backdrop gradient lives on its own Frame, NOT on the Root
+        --// CanvasGroup: a UIGradient parented to a CanvasGroup multiplies the
+        --// ENTIRE group texture (children included), which made the whole
+        --// splash render at ~10% brightness despite every transparency
+        --// value being correct. On a plain Frame it tints only the background.
+        local RootBg = New("Frame", {
+            Name = "SplashRootBg",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0,
+            BorderSizePixel = 0,
+            Position = UDim2.fromScale(0, 0),
+            Size = UDim2.fromScale(1, 1),
+            ZIndex = 0,
+            Parent = Root,
+        })
         New("UIGradient", {
             Color = ColorSequence.new({
                 ColorSequenceKeypoint.new(0, Color3.fromRGB(10, 14, 24)),
                 ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 21, 36)),
             }),
             Rotation = 90,
-            Parent = Root,
+            Parent = RootBg,
         })
 
         --// Blurred backdrop: cover-scaled 1920x1080 stage with tinted orbs + bokeh
@@ -16756,14 +16748,6 @@ function Library:CreateWindow(WindowInfo)
                 Frame:Destroy()
             end)
         end
-        --// TEMP DEBUG cleanup (label lives outside Root)
-        if SplashRefs.DebugLabel then
-            local Dbg = SplashRefs.DebugLabel
-            pcall(function()
-                Dbg:Destroy()
-            end)
-        end
-        SplashDebugTimer = 0
         SplashNodes = {}
         SplashEdges = {}
         SplashPulses = {}
@@ -17310,38 +17294,6 @@ function Library:CreateWindow(WindowInfo)
                     end
                 end
             end
-        end
-
-        --// TEMP DEBUG: publish live transparency values + any fullscreen
-        --// siblings stacked above the splash root. Remove after diagnosis.
-        SplashDebugTimer += DeltaTime
-        if SplashDebugTimer >= 0.25 and Refs.DebugLabel then
-            SplashDebugTimer = 0
-            local Above = {}
-            local SeenRoot = false
-            for Index, Child in ipairs(ScreenGui:GetChildren()) do
-                if Child == Root then
-                    SeenRoot = true
-                elseif SeenRoot and Child:IsA("GuiObject") and Child.Visible
-                    and Child.AbsoluteSize.X >= Vp.X - 4 and Child.AbsoluteSize.Y >= Vp.Y - 4
-                    and Child.BackgroundTransparency < 0.99 then
-                    table.insert(Above, string.format("#%d %s bgT=%.2f", Index, Child.Name, Child.BackgroundTransparency))
-                    if #Above >= 3 then
-                        break
-                    end
-                end
-            end
-            local DebugText = string.format(
-                "t=%.2f P=%.2f Intro=%.2f Fade=%.2f\nRootGT=%.2f CanvasGT=%.2f\nStrokeT=%.2f TitleT=%.2f FillT=%.2f\nAboveRoot: %s",
-                t, P, IntroK, FadeK,
-                Root.GroupTransparency,
-                if Refs.Canvas then Refs.Canvas.GroupTransparency else -1,
-                if Refs.PanelStroke then Refs.PanelStroke.Transparency else -1,
-                if Refs.Title then Refs.Title.TextTransparency else -1,
-                if Refs.Fill then Refs.Fill.BackgroundTransparency else -1,
-                if #Above > 0 then table.concat(Above, " | ") else "(none)")
-            Refs.DebugLabel.Text = DebugText
-            warn("[SplashDebug] " .. DebugText:gsub("\n", " "))
         end
 
         --// Always assigned (not only while fading) so the group texture can
