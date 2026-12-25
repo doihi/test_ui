@@ -15731,6 +15731,11 @@ function Library:CreateWindow(WindowInfo)
     local SplashLastStatus = ""
     local SplashSweepMode = ""
     local SplashSweepBurstValue = -1
+    --// Status crossfade state (staged messages fade out/in instead of snapping)
+    local SplashStatusTarget = ""
+    local SplashStatusShown = "インターフェースを準備しています"
+    local SplashStatusAlpha = 0
+    local SplashStatusPhase = "in" -- "out" | "in" | "idle"
 
     local SPLASH_W = 880
     local SPLASH_H = 270
@@ -15738,14 +15743,14 @@ function Library:CreateWindow(WindowInfo)
     local SPLASH_TRACK_Y = 178
     local SPLASH_TRACK_W = 714
     local SPLASH_TRACK_H = 12
-    local SPLASH_INTRO = 0.45
-    local SPLASH_LOAD_START = 0.30
-    local SPLASH_LOAD_TIME = 2.10
-    local SPLASH_LOAD_END = SPLASH_LOAD_START + SPLASH_LOAD_TIME -- 2.40
-    local SPLASH_HOLD = 0.45
-    local SPLASH_FADE_START = SPLASH_LOAD_END + SPLASH_HOLD -- 2.85
-    local SPLASH_FADE = 0.40
-    local SPLASH_FADE_END = SPLASH_FADE_START + SPLASH_FADE -- 3.25
+    local SPLASH_INTRO = 0.55
+    local SPLASH_LOAD_START = 0.35
+    local SPLASH_LOAD_TIME = 2.30
+    local SPLASH_LOAD_END = SPLASH_LOAD_START + SPLASH_LOAD_TIME -- 2.65
+    local SPLASH_HOLD = 0.65
+    local SPLASH_FADE_START = SPLASH_LOAD_END + SPLASH_HOLD -- 3.30
+    local SPLASH_FADE = 0.50
+    local SPLASH_FADE_END = SPLASH_FADE_START + SPLASH_FADE -- 3.80
 
     local function SplashClamp(Value, Min, Max)
         if Value < Min then
@@ -15769,6 +15774,26 @@ function Library:CreateWindow(WindowInfo)
         end
         local Inv = -2 * Value + 2
         return 1 - (Inv * Inv) / 2
+    end
+
+    --// Slight overshoot used when a star pops on as the sweep front passes it
+    local function SplashEaseOutBack(Value)
+        Value = SplashClamp(Value, 0, 1)
+        local C1 = 1.70158
+        local C3 = C1 + 1
+        local Inv = Value - 1
+        return 1 + C3 * Inv * Inv * Inv + C1 * Inv * Inv
+    end
+
+    --// Loading curve: mostly linear with soft ends plus a gentle staged
+    --// surge/swell so the bar does not feel like a metronome. Still monotonic.
+    local function SplashProgressCurve(Raw)
+        Raw = SplashClamp(Raw, 0, 1)
+        if Raw >= 1 then
+            return 1
+        end
+        local Wave = math.sin(Raw * math.pi * 3) * 0.012 * 4 * Raw * (1 - Raw)
+        return SplashClamp(Raw + Wave + (SplashSmooth(Raw) - Raw) * 0.18, 0, 1)
     end
 
     local function SplashRNG(Seed)
@@ -15830,6 +15855,10 @@ function Library:CreateWindow(WindowInfo)
         SplashLastStatus = ""
         SplashSweepMode = ""
         SplashSweepBurstValue = -1
+        SplashStatusTarget = "インターフェースを準備しています"
+        SplashStatusShown = "インターフェースを準備しています"
+        SplashStatusAlpha = 0
+        SplashStatusPhase = "in"
         SplashElapsed = 0
         SplashRevealStarted = false
         SplashCompleted = false
@@ -15881,13 +15910,17 @@ function Library:CreateWindow(WindowInfo)
         Refs.Backdrop = Backdrop
         Refs.BackdropScale = BackdropScale
 
-        --// Pure UI glows (no image assets): stacked translucent circles keep the
-        --// backdrop dark and soft instead of showing a bright rectangular PNG.
+        --// Pure UI glows (no image assets): nine stacked translucent circles
+        --// with a gaussian-ish falloff approximate a radial gradient; with only
+        --// three hard discs the contour rings of each layer stay visible.
+        --// The orbs also drift very slowly so the backdrop never looks frozen.
+        local OrbFalloff = { 1, 0.86, 0.68, 0.50, 0.34, 0.22, 0.13, 0.07, 0.03 }
+        local OrbRefs = {}
         local function AddOrb(X: number, Y: number, Radius: number, Color: Color3, Transparency: number)
-            local BaseAlpha = (1 - Transparency) * 0.20
-            for Layer = 1, 3 do
-                local LayerRadius = Radius * (1 + (Layer - 1) * 0.18)
-                local LayerAlpha = BaseAlpha * (if Layer == 1 then 1 else 0.55 ^ (Layer - 1))
+            local BaseAlpha = (1 - Transparency) * 0.18
+            for Layer = 1, #OrbFalloff do
+                local LayerRadius = Radius * (0.55 + (Layer - 1) * 0.17)
+                local LayerAlpha = BaseAlpha * OrbFalloff[Layer]
                 local Orb = New("Frame", {
                     Name = "SplashOrb",
                     BackgroundColor3 = Color,
@@ -15902,6 +15935,12 @@ function Library:CreateWindow(WindowInfo)
                     CornerRadius = UDim.new(1, 0),
                     Parent = Orb,
                 })
+                table.insert(OrbRefs, {
+                    Frame = Orb,
+                    BX = X,
+                    BY = Y,
+                    Phase = (X + Y) * 0.01,
+                })
             end
         end
         AddOrb(330, 800, 360, Color3.fromRGB(26, 132, 255), 0.45)
@@ -15909,6 +15948,7 @@ function Library:CreateWindow(WindowInfo)
         AddOrb(1700, 880, 300, Color3.fromRGB(220, 66, 150), 0.72)
         AddOrb(360, 190, 290, Color3.fromRGB(32, 204, 190), 0.70)
         AddOrb(960, 600, 520, Color3.fromRGB(40, 72, 165), 0.70)
+        Refs.Orbs = OrbRefs
 
         local BokehPalette = {
             Color3.fromRGB(100, 180, 255),
@@ -15918,6 +15958,7 @@ function Library:CreateWindow(WindowInfo)
             Color3.fromRGB(255, 200, 120),
         }
         local BokehRng = SplashRNG(77)
+        local BokehRefs = {}
         for _ = 1, 14 do
             local Radius = 14 + BokehRng() * 34
             local Side = BokehRng()
@@ -15939,21 +15980,41 @@ function Library:CreateWindow(WindowInfo)
             end
             local Color = BokehPalette[math.floor(BokehRng() * #BokehPalette) + 1]
             local Alpha = 0.05 + BokehRng() * 0.09
-            local Circle = New("Frame", {
-                Name = "SplashBokeh",
-                BackgroundColor3 = Color,
-                BackgroundTransparency = 1 - Alpha,
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromOffset(CX, CY),
-                Size = UDim2.fromOffset(Radius * 2, Radius * 2),
-                ZIndex = 2,
-                Parent = Backdrop,
-            })
-            New("UICorner", {
-                CornerRadius = UDim.new(1, 0),
-                Parent = Circle,
-            })
+            --// Four layered discs per bokeh ball (core -> soft halo) plus a
+            --// slow drift/twinkle in UpdateSplash; a single hard disc reads
+            --// as a flat confetti dot against the dark backdrop.
+            local BokehEntry = {
+                Frames = {},
+                BX = CX,
+                BY = CY,
+                Phase = BokehRng() * TwoPi,
+            }
+            local BokehLayers = { { 1, 1 }, { 1.35, 0.6 }, { 1.75, 0.32 }, { 2.2, 0.14 } }
+            for _, LayerSpec in ipairs(BokehLayers) do
+                local LayerRadius = Radius * LayerSpec[1]
+                local LayerTransparency = 1 - SplashClamp(Alpha * LayerSpec[2], 0, 1)
+                local Circle = New("Frame", {
+                    Name = "SplashBokeh",
+                    BackgroundColor3 = Color,
+                    BackgroundTransparency = LayerTransparency,
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.fromOffset(CX, CY),
+                    Size = UDim2.fromOffset(LayerRadius * 2, LayerRadius * 2),
+                    ZIndex = 2,
+                    Parent = Backdrop,
+                })
+                New("UICorner", {
+                    CornerRadius = UDim.new(1, 0),
+                    Parent = Circle,
+                })
+                table.insert(BokehEntry.Frames, {
+                    Frame = Circle,
+                    BaseTransparency = LayerTransparency,
+                })
+            end
+            table.insert(BokehRefs, BokehEntry)
         end
+        Refs.Bokeh = BokehRefs
 
         local Holder = New("Frame", {
             Name = "SplashHolder",
@@ -15972,28 +16033,44 @@ function Library:CreateWindow(WindowInfo)
         })
         Refs.Scale = Scale
 
-        local Halo = New("Frame", {
-            Name = "SplashPanelHalo",
-            BackgroundTransparency = 1,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5),
-            Size = UDim2.fromOffset(SPLASH_W + 26, SPLASH_H + 26),
-            ZIndex = 1,
-            Parent = Holder,
-        })
-        New("UICorner", {
-            CornerRadius = UDim.new(0, 42),
-            Parent = Halo,
-        })
-        local HaloStroke = New("UIStroke", {
-            Name = "SplashPanelHaloStroke",
-            Color = White,
-            Transparency = 1,
-            Thickness = 12,
-            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-            Parent = Halo,
-        })
-        Refs.Halo = HaloStroke
+        --// Layered halo: three strokes of growing size/thickness and falling
+        --// alpha fake a blurred glow; a single 12px stroke is a hard bright ring.
+        local HaloStrokes = {}
+        local HaloSpecs = {
+            { Grow = 10, Thickness = 8, Alpha = 0.05, Burst = 0.10 },
+            { Grow = 24, Thickness = 14, Alpha = 0.03, Burst = 0.06 },
+            { Grow = 40, Thickness = 22, Alpha = 0.015, Burst = 0.03 },
+        }
+        for _, Spec in ipairs(HaloSpecs) do
+            local Halo = New("Frame", {
+                Name = "SplashPanelHalo",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(SPLASH_W + Spec.Grow, SPLASH_H + Spec.Grow),
+                ZIndex = 1,
+                Parent = Holder,
+            })
+            New("UICorner", {
+                CornerRadius = UDim.new(0, 30 + Spec.Grow * 0.5),
+                Parent = Halo,
+            })
+            local HaloStroke = New("UIStroke", {
+                Name = "SplashPanelHaloStroke",
+                Color = White,
+                Transparency = 1,
+                Thickness = Spec.Thickness,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                Parent = Halo,
+            })
+            table.insert(HaloStrokes, {
+                Stroke = HaloStroke,
+                Alpha = Spec.Alpha,
+                Burst = Spec.Burst,
+            })
+        end
+        Refs.Halos = HaloStrokes
+        Refs.Halo = HaloStrokes[1] and HaloStrokes[1].Stroke or nil
 
         local Panel = New("Frame", {
             Name = "SplashPanel",
@@ -16040,6 +16117,29 @@ function Library:CreateWindow(WindowInfo)
             Rotation = 90,
             Parent = PanelSheen,
         })
+
+        --// Diagonal glass sheen that sweeps once on completion (clipped by Panel)
+        local DiagSheen = New("Frame", {
+            Name = "SplashDiagSheen",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(-160, SPLASH_H * 0.5),
+            Size = UDim2.fromOffset(190, SPLASH_H * 1.5),
+            Rotation = -18,
+            Visible = false,
+            ZIndex = 1,
+            Parent = Panel,
+        })
+        New("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.5, 0.94),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+            Parent = DiagSheen,
+        })
+        Refs.DiagSheen = DiagSheen
 
         local Canvas = New("CanvasGroup", {
             Name = "SplashCanvas",
@@ -16092,22 +16192,27 @@ function Library:CreateWindow(WindowInfo)
             local TwSpeed = 0.35 + NodeRng() * 0.55
             local TwPhase = NodeRng() * TwoPi
             local Threshold = SplashClamp(X / SPLASH_W * 0.92 + (NodeRng() - 0.5) * 0.08, 0.04, 0.96)
-            table.insert(Nodes, {
+            --// Depth (far -> near): near stars are bigger and drift further;
+            --// far stars stay small specks, giving the field parallax layers.
+            local Depth = NodeRng()
+            local Node = {
                 BX = X,
                 BY = Y,
                 X = X,
                 Y = Y,
-                AmpX = AmpX,
-                AmpY = AmpY,
+                AmpX = AmpX * (0.65 + Depth * 0.55),
+                AmpY = AmpY * (0.65 + Depth * 0.55),
                 Speed = Speed,
                 Phase = Phase,
-                Size = SizeValue,
+                Size = SizeValue * (0.82 + Depth * 0.36),
                 TwSpeed = TwSpeed,
                 TwPhase = TwPhase,
                 Threshold = Threshold,
+                Depth = Depth,
                 Big = false,
                 RingStart = nil,
-            })
+            }
+            table.insert(Nodes, Node)
         end
 
         local BigSizes = { 3.0, 2.9, 3.1, 2.8 }
@@ -16170,6 +16275,15 @@ function Library:CreateWindow(WindowInfo)
                 ZIndex = 2,
                 Parent = Constellation,
             })
+            --// Fade the line ends toward the node cores so links melt into stars
+            New("UIGradient", {
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.5),
+                    NumberSequenceKeypoint.new(0.5, 0.08),
+                    NumberSequenceKeypoint.new(1, 0.5),
+                }),
+                Parent = Link,
+            })
             table.insert(Edges, {
                 I = Pair.I,
                 J = Pair.J,
@@ -16180,13 +16294,16 @@ function Library:CreateWindow(WindowInfo)
             })
         end
 
+        --// Diagonal, gradient-softened sweep (a vertical hard-edged band with a
+        --// 1px line read as a scratch across the panel)
         local SweepBand = New("Frame", {
             Name = "SplashSweepBand",
             BackgroundColor3 = White,
             BackgroundTransparency = 0,
-            AnchorPoint = Vector2.new(0, 0),
-            Position = UDim2.fromOffset(-200, 0),
-            Size = UDim2.fromOffset(120, SPLASH_H),
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(-200, SPLASH_H * 0.5),
+            Size = UDim2.fromOffset(150, SPLASH_H * 1.45),
+            Rotation = -12,
             Visible = false,
             ZIndex = 1,
             Parent = Constellation,
@@ -16195,21 +16312,33 @@ function Library:CreateWindow(WindowInfo)
             Color = ColorSequence.new(White, White),
             Transparency = NumberSequence.new({
                 NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.82, 0.955),
-                NumberSequenceKeypoint.new(1, 0.90),
+                NumberSequenceKeypoint.new(0.55, 0.985),
+                NumberSequenceKeypoint.new(0.82, 0.96),
+                NumberSequenceKeypoint.new(0.93, 0.93),
+                NumberSequenceKeypoint.new(1, 1),
             }),
             Parent = SweepBand,
         })
         local SweepLine = New("Frame", {
             Name = "SplashSweepLine",
             BackgroundColor3 = White,
-            BackgroundTransparency = 0.87,
-            AnchorPoint = Vector2.new(0, 0),
-            Position = UDim2.fromOffset(0, 0),
-            Size = UDim2.fromOffset(1, SPLASH_H),
+            BackgroundTransparency = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(0, SPLASH_H * 0.5),
+            Size = UDim2.fromOffset(3, SPLASH_H * 1.35),
+            Rotation = -12,
             Visible = false,
             ZIndex = 1,
             Parent = Constellation,
+        })
+        New("UIGradient", {
+            Color = ColorSequence.new(White, White),
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.5, 0.80),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+            Parent = SweepLine,
         })
         Refs.SweepBand = SweepBand
         Refs.SweepGradient = SweepGradient
@@ -16242,6 +16371,24 @@ function Library:CreateWindow(WindowInfo)
                 Parent = Glow,
             })
             Node.Glow = Glow
+
+            --// Mid glow layer: three stepped discs (outer/mid/inner) approach a
+            --// radial falloff far better than two hard-edged circles.
+            local GlowMid = New("Frame", {
+                Name = "StarGlowMid",
+                BackgroundColor3 = White,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(0, 0),
+                ZIndex = 2,
+                Parent = Star,
+            })
+            New("UICorner", {
+                CornerRadius = UDim.new(1, 0),
+                Parent = GlowMid,
+            })
+            Node.GlowMid = GlowMid
 
             local GlowInner = New("Frame", {
                 Name = "StarGlowInner",
@@ -16320,6 +16467,15 @@ function Library:CreateWindow(WindowInfo)
                     ZIndex = 2,
                     Parent = Star,
                 })
+                --// Gradient-fade the flare arms so they melt out instead of
+                --// ending in hard 1px cuts
+                local FlareFade = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(0.5, 0.15),
+                    NumberSequenceKeypoint.new(1, 1),
+                })
+                New("UIGradient", { Transparency = FlareFade, Parent = Node.FlareH })
+                New("UIGradient", { Transparency = FlareFade, Rotation = 90, Parent = Node.FlareV })
             end
         end
 
@@ -16338,7 +16494,7 @@ function Library:CreateWindow(WindowInfo)
         local Logo = New("Frame", {
             Name = "SplashLogo",
             BackgroundColor3 = Color3.new(0, 0, 0),
-            BackgroundTransparency = 0.42,
+            BackgroundTransparency = 1,
             Position = UDim2.fromOffset(44, 44),
             Size = UDim2.fromOffset(68, 68),
             ZIndex = 101,
@@ -16348,23 +16504,25 @@ function Library:CreateWindow(WindowInfo)
             CornerRadius = UDim.new(0, 20),
             Parent = Logo,
         })
-        New("UIStroke", {
+        local LogoStroke = New("UIStroke", {
             Color = White,
-            Transparency = 0.06,
+            Transparency = 1,
             Thickness = 2,
             ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
             Parent = Logo,
         })
+        Refs.LogoStroke = LogoStroke
         local LogoSpecs = {
             { Width = 30, Y = 24 },
             { Width = 22, Y = 34 },
             { Width = 14, Y = 44 },
         }
+        local LogoBars = {}
         for _, Spec in ipairs(LogoSpecs) do
             local Bar = New("Frame", {
                 Name = "SplashLogoBar",
                 BackgroundColor3 = White,
-                BackgroundTransparency = 0,
+                BackgroundTransparency = 1,
                 Position = UDim2.fromOffset(19, Spec.Y),
                 Size = UDim2.fromOffset(Spec.Width, 4),
                 ZIndex = 102,
@@ -16374,8 +16532,10 @@ function Library:CreateWindow(WindowInfo)
                 CornerRadius = UDim.new(1, 0),
                 Parent = Bar,
             })
+            table.insert(LogoBars, { Frame = Bar, BY = Spec.Y })
         end
         Refs.Logo = Logo
+        Refs.LogoBars = LogoBars
 
         local Title = New("TextLabel", {
             Name = "SplashTitle",
@@ -16390,6 +16550,7 @@ function Library:CreateWindow(WindowInfo)
             TextYAlignment = Enum.TextYAlignment.Center,
             RichText = false,
             TextWrapped = false,
+            TextTransparency = 1,
             ZIndex = 102,
             Parent = Content,
         })
@@ -16402,10 +16563,11 @@ function Library:CreateWindow(WindowInfo)
             Size = UDim2.fromOffset(400, 22),
             Text = "読み込み中...",
             FontFace = BaseFont,
-            TextSize = 15,
+            TextSize = 16,
             TextColor3 = Color3.fromRGB(206, 211, 226),
             TextXAlignment = Enum.TextXAlignment.Left,
             TextYAlignment = Enum.TextYAlignment.Center,
+            TextTransparency = 1,
             RichText = false,
             ZIndex = 102,
             Parent = Content,
@@ -16415,7 +16577,7 @@ function Library:CreateWindow(WindowInfo)
         local Track = New("Frame", {
             Name = "SplashTrack",
             BackgroundColor3 = Color3.new(0, 0, 0),
-            BackgroundTransparency = 0.55,
+            BackgroundTransparency = 1,
             Position = UDim2.fromOffset(SPLASH_TRACK_X, SPLASH_TRACK_Y),
             Size = UDim2.fromOffset(SPLASH_TRACK_W, SPLASH_TRACK_H),
             ZIndex = 101,
@@ -16425,13 +16587,14 @@ function Library:CreateWindow(WindowInfo)
             CornerRadius = UDim.new(0, SPLASH_TRACK_H * 0.5),
             Parent = Track,
         })
-        New("UIStroke", {
+        local TrackStroke = New("UIStroke", {
             Color = White,
-            Transparency = 0.80,
+            Transparency = 1,
             Thickness = 1,
             ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
             Parent = Track,
         })
+        Refs.TrackStroke = TrackStroke
         Refs.Track = Track
 
         local Fill = New("Frame", {
@@ -16447,6 +16610,18 @@ function Library:CreateWindow(WindowInfo)
             CornerRadius = UDim.new(0, SPLASH_TRACK_H * 0.5),
             Parent = Fill,
         })
+        --// Cool gradient tail so the fill is not a flat white slab
+        New("UIGradient", {
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, White),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(206, 219, 245)),
+            }),
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.06),
+                NumberSequenceKeypoint.new(1, 0.22),
+            }),
+            Parent = Fill,
+        })
         Refs.Fill = Fill
 
         local KnobGlow = New("Frame", {
@@ -16455,7 +16630,7 @@ function Library:CreateWindow(WindowInfo)
             BackgroundTransparency = 0.78,
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromOffset(0, SPLASH_TRACK_H * 0.5),
-            Size = UDim2.fromOffset(26, 26),
+            Size = UDim2.fromOffset(20, 20),
             ZIndex = 103,
             Parent = Track,
         })
@@ -16492,6 +16667,7 @@ function Library:CreateWindow(WindowInfo)
             TextColor3 = Color3.fromRGB(238, 240, 248),
             TextXAlignment = Enum.TextXAlignment.Right,
             TextYAlignment = Enum.TextYAlignment.Center,
+            TextTransparency = 1,
             RichText = false,
             ZIndex = 102,
             Parent = Content,
@@ -16505,10 +16681,11 @@ function Library:CreateWindow(WindowInfo)
             Size = UDim2.fromOffset(600, 20),
             Text = "インターフェースを準備しています",
             FontFace = BaseFont,
-            TextSize = 13,
-            TextColor3 = Color3.fromRGB(166, 173, 192),
+            TextSize = 14,
+            TextColor3 = Color3.fromRGB(176, 184, 202),
             TextXAlignment = Enum.TextXAlignment.Left,
             TextYAlignment = Enum.TextYAlignment.Center,
+            TextTransparency = 1,
             RichText = false,
             ZIndex = 102,
             Parent = Content,
@@ -16560,6 +16737,10 @@ function Library:CreateWindow(WindowInfo)
         SplashLastStatus = ""
         SplashSweepMode = ""
         SplashSweepBurstValue = -1
+        SplashStatusTarget = "インターフェースを準備しています"
+        SplashStatusShown = "インターフェースを準備しています"
+        SplashStatusAlpha = 0
+        SplashStatusPhase = "in"
         SplashState = 3
     end
 
@@ -16582,7 +16763,7 @@ function Library:CreateWindow(WindowInfo)
     end
 
     local function DestroyPulseVisuals(Pulse)
-        for _, Key in ipairs({ "Trail", "Glow", "Head" }) do
+        for _, Key in ipairs({ "Trail", "Glow", "GlowOuter", "Head" }) do
             local Object = Pulse[Key]
             if Object then
                 pcall(function()
@@ -16608,6 +16789,29 @@ function Library:CreateWindow(WindowInfo)
             Size = UDim2.fromOffset(0.1, 1.4),
             ZIndex = 8,
             Parent = Constellation,
+        })
+        --// Trail fades toward its tail; a uniform bar looked like a solid streak
+        New("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.7, 0.30),
+                NumberSequenceKeypoint.new(1, 0),
+            }),
+            Parent = Pulse.Trail,
+        })
+        Pulse.GlowOuter = New("Frame", {
+            Name = "PulseGlowOuter",
+            BackgroundColor3 = White,
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(0, 0),
+            Size = UDim2.fromOffset(26, 26),
+            ZIndex = 9,
+            Parent = Constellation,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(1, 0),
+            Parent = Pulse.GlowOuter,
         })
         Pulse.Glow = New("Frame", {
             Name = "PulseGlow",
@@ -16664,9 +16868,11 @@ function Library:CreateWindow(WindowInfo)
         local CompleteK = SplashSmooth((t - SPLASH_LOAD_END) / SPLASH_HOLD)
         local FadeK = SplashSmooth((t - SPLASH_FADE_START) / SPLASH_FADE)
 
-        local BaseScale = SplashClamp(math.min((Vp.X - 24) / SPLASH_W, (Vp.Y - 24) / SPLASH_H), 0.25, 1.0)
+        --// Allow the panel to grow past 1.0 on large screens: at the old cap it
+        --// was a small strip lost in a full-screen backdrop on 1080p displays
+        local BaseScale = SplashClamp(math.min((Vp.X - 24) / SPLASH_W, (Vp.Y - 24) / SPLASH_H), 0.25, 1.30)
         if Refs.Scale then
-            Refs.Scale.Scale = BaseScale * (0.976 + 0.024 * IntroK + 0.012 * CompleteK + 0.018 * FadeK)
+            Refs.Scale.Scale = BaseScale * (0.970 + 0.030 * IntroK + 0.014 * CompleteK + 0.018 * FadeK)
         end
         if Refs.BackdropScale then
             Refs.BackdropScale.Scale = math.max(Vp.X / 1920, Vp.Y / 1080)
@@ -16675,13 +16881,76 @@ function Library:CreateWindow(WindowInfo)
             Refs.Canvas.GroupTransparency = 1 - IntroK
         end
         if Refs.Panel then
-            Refs.Panel.BackgroundTransparency = 1 - 0.55 * IntroK
+            Refs.Panel.BackgroundTransparency = 1 - 0.62 * IntroK
         end
         if Refs.PanelStroke then
             Refs.PanelStroke.Transparency = 1 - IntroK
         end
-        if Refs.Halo then
+        if Refs.Halos then
+            for _, HaloLayer in ipairs(Refs.Halos) do
+                HaloLayer.Stroke.Transparency = 1 - (HaloLayer.Alpha + HaloLayer.Burst * CompleteK) * IntroK
+            end
+        elseif Refs.Halo then
             Refs.Halo.Transparency = 1 - (0.04 + 0.22 * CompleteK) * IntroK
+        end
+
+        --// Backdrop life: orbs breathe/drift slowly, bokeh drifts and twinkles
+        if Refs.Orbs then
+            for _, Orb in ipairs(Refs.Orbs) do
+                Orb.Frame.Position = UDim2.fromOffset(
+                    Orb.BX + math.sin(t * 0.07 + Orb.Phase) * 10,
+                    Orb.BY + math.cos(t * 0.05 + Orb.Phase * 1.3) * 8
+                )
+            end
+        end
+        if Refs.Bokeh then
+            for _, Bokeh in ipairs(Refs.Bokeh) do
+                local BX = Bokeh.BX + math.sin(t * 0.10 + Bokeh.Phase) * 7
+                local BY = Bokeh.BY + math.cos(t * 0.08 + Bokeh.Phase * 1.3) * 6
+                local Tw = 0.85 + 0.30 * math.sin(t * 0.5 + Bokeh.Phase)
+                for _, Layer in ipairs(Bokeh.Frames) do
+                    Layer.Frame.Position = UDim2.fromOffset(BX, BY)
+                    Layer.Frame.BackgroundTransparency = SplashClamp(
+                        1 - (1 - Layer.BaseTransparency) * Tw, 0, 1)
+                end
+            end
+        end
+
+        --// Staggered content entrance (logo -> title -> subtitle -> track)
+        local LogoK = SplashSmooth(t / 0.45)
+        local TitleK = SplashSmooth((t - 0.06) / 0.35)
+        local SubtitleK = SplashSmooth((t - 0.16) / 0.35)
+        local TrackK = SplashSmooth((t - 0.24) / 0.40)
+        local PercentK = SplashSmooth((t - 0.32) / 0.35)
+        if Refs.Logo then
+            Refs.Logo.BackgroundTransparency = 1 - 0.42 * LogoK
+        end
+        if Refs.LogoStroke then
+            Refs.LogoStroke.Transparency = 1 - 0.94 * LogoK
+        end
+        if Refs.LogoBars then
+            for BarIndex, BarInfo in ipairs(Refs.LogoBars) do
+                local BarK = SplashSmooth((t - (0.05 + 0.08 * (BarIndex - 1))) / 0.30)
+                BarInfo.Frame.Position = UDim2.fromOffset(19, BarInfo.BY + (1 - BarK) * -6)
+                BarInfo.Frame.BackgroundTransparency = 1 - BarK
+            end
+        end
+        if Refs.Title then
+            Refs.Title.TextTransparency = 1 - TitleK
+            Refs.Title.Position = UDim2.fromOffset(135, 45 + (1 - TitleK) * -7)
+        end
+        if Refs.Subtitle then
+            Refs.Subtitle.TextTransparency = 1 - SubtitleK
+            Refs.Subtitle.Position = UDim2.fromOffset(135, 84 + (1 - SubtitleK) * -5)
+        end
+        if Refs.Track then
+            Refs.Track.BackgroundTransparency = 1 - 0.45 * TrackK
+        end
+        if Refs.TrackStroke then
+            Refs.TrackStroke.Transparency = 1 - 0.20 * TrackK
+        end
+        if Refs.Percent then
+            Refs.Percent.TextTransparency = 1 - PercentK
         end
 
         --// Loading progress
@@ -16691,7 +16960,7 @@ function Library:CreateWindow(WindowInfo)
             P = 1
             SplashCompleted = true
         else
-            P = SplashSmooth(Raw) * 0.35 + Raw * 0.65
+            P = SplashProgressCurve(Raw)
         end
 
         local Pct = math.floor(P * 100 + 0.5)
@@ -16701,29 +16970,65 @@ function Library:CreateWindow(WindowInfo)
                 Refs.Percent.Text = string.format("%d%%", Pct)
             end
         end
+        --// Knob travels inset by its radius so it never hangs off the track ends
+        local KnobX = 7 + P * (SPLASH_TRACK_W - 14)
+        local BurstTNow = (t - SPLASH_LOAD_END) / 0.60
+        local KnobPulse = if BurstTNow >= 0 and BurstTNow < 1 then math.sin(BurstTNow * math.pi) else 0
         if Refs.Fill then
-            Refs.Fill.Size = UDim2.fromOffset(SPLASH_TRACK_W * P, SPLASH_TRACK_H)
+            Refs.Fill.Size = UDim2.fromOffset(KnobX, SPLASH_TRACK_H)
+            Refs.Fill.BackgroundTransparency = 1 - 0.98 * TrackK
         end
         if Refs.Knob then
-            Refs.Knob.Position = UDim2.fromOffset(SPLASH_TRACK_W * P, SPLASH_TRACK_H * 0.5)
+            local KnobSize = 14 + 3 * KnobPulse
+            Refs.Knob.Position = UDim2.fromOffset(KnobX, SPLASH_TRACK_H * 0.5)
+            Refs.Knob.Size = UDim2.fromOffset(KnobSize, KnobSize)
+            Refs.Knob.BackgroundTransparency = 1 - TrackK
         end
         if Refs.KnobGlow then
-            Refs.KnobGlow.Position = UDim2.fromOffset(SPLASH_TRACK_W * P, SPLASH_TRACK_H * 0.5)
+            Refs.KnobGlow.Position = UDim2.fromOffset(KnobX, SPLASH_TRACK_H * 0.5)
+            Refs.KnobGlow.BackgroundTransparency = 1 - 0.18 * TrackK
         end
 
+        --// Staged status messages with a short crossfade between stages
         local StatusText
         if P >= 1 then
             StatusText = "準備が完了しました"
+        elseif P > 0.88 then
+            StatusText = "ほぼ完了しました"
+        elseif P > 0.62 then
+            StatusText = "星図を同期しています"
+        elseif P > 0.32 then
+            StatusText = "接続を確立しています"
         elseif P > 0.04 then
             StatusText = "星図を接続しています"
         else
             StatusText = "インターフェースを準備しています"
         end
-        if StatusText ~= SplashLastStatus then
-            SplashLastStatus = StatusText
-            if Refs.Status then
-                Refs.Status.Text = StatusText
+        if StatusText ~= SplashStatusTarget then
+            SplashStatusTarget = StatusText
+            SplashStatusPhase = "out"
+        end
+        if SplashStatusPhase == "out" then
+            SplashStatusAlpha -= DeltaTime / 0.12
+            if SplashStatusAlpha <= 0 then
+                SplashStatusAlpha = 0
+                SplashStatusShown = SplashStatusTarget
+                SplashStatusPhase = "in"
+                if Refs.Status then
+                    Refs.Status.Text = SplashStatusShown
+                end
             end
+        elseif SplashStatusPhase == "in" then
+            SplashStatusAlpha += DeltaTime / 0.18
+            if SplashStatusAlpha >= 1 then
+                SplashStatusAlpha = 1
+                SplashStatusPhase = "idle"
+            end
+        end
+        SplashLastStatus = SplashStatusShown
+        if Refs.Status then
+            local StatusIntro = SplashSmooth((t - 0.30) / 0.30)
+            Refs.Status.TextTransparency = 1 - SplashStatusAlpha * StatusIntro
         end
 
         --// Sweep front during loading; completion burst after 100%
@@ -16732,24 +17037,36 @@ function Library:CreateWindow(WindowInfo)
         local SweepLine = Refs.SweepLine
         local SweepGradient = Refs.SweepGradient
         if SweepBand and SweepLine and SweepGradient then
-            local BurstT = (t - SPLASH_LOAD_END) / 1.1
+            --// Burst lasts 0.60s so it finishes inside the hold window (the old
+            --// 1.1s burst was cut off mid-flight by the fade)
+            local BurstT = (t - SPLASH_LOAD_END) / 0.60
+            local DiagSheen = Refs.DiagSheen
             if P < 1 and t >= SPLASH_LOAD_START * 0.5 then
                 SweepBand.Visible = true
                 SweepLine.Visible = true
-                SweepBand.Position = UDim2.fromOffset(Front - 95, 0)
-                SweepLine.Position = UDim2.fromOffset(Front, 0)
+                if DiagSheen then
+                    DiagSheen.Visible = false
+                end
+                SweepBand.Position = UDim2.fromOffset(Front - 35, SPLASH_H * 0.5)
+                SweepLine.Position = UDim2.fromOffset(Front, SPLASH_H * 0.5)
                 if SplashSweepMode ~= "load" then
                     SplashSweepMode = "load"
                     SweepGradient.Transparency = NumberSequence.new({
                         NumberSequenceKeypoint.new(0, 1),
-                        NumberSequenceKeypoint.new(0.82, 0.955),
-                        NumberSequenceKeypoint.new(1, 0.90),
+                        NumberSequenceKeypoint.new(0.55, 0.985),
+                        NumberSequenceKeypoint.new(0.82, 0.96),
+                        NumberSequenceKeypoint.new(0.93, 0.93),
+                        NumberSequenceKeypoint.new(1, 1),
                     })
                 end
             elseif P >= 1 and BurstT >= 0 and BurstT < 1 then
                 SweepBand.Visible = true
                 SweepLine.Visible = false
-                SweepBand.Position = UDim2.fromOffset(BurstT * SPLASH_W * 1.15 - 40 - 90, 0)
+                SweepBand.Position = UDim2.fromOffset(BurstT * SPLASH_W * 1.15 - 40, SPLASH_H * 0.5)
+                if DiagSheen then
+                    DiagSheen.Visible = true
+                    DiagSheen.Position = UDim2.fromOffset(-120 + BurstT * (SPLASH_W + 240), SPLASH_H * 0.5)
+                end
                 if SplashSweepMode ~= "burst" then
                     SplashSweepMode = "burst"
                     SplashSweepBurstValue = -1
@@ -16757,9 +17074,10 @@ function Library:CreateWindow(WindowInfo)
                 local Quantized = math.floor(BurstT * 200 + 0.5) / 200
                 if Quantized ~= SplashSweepBurstValue then
                     SplashSweepBurstValue = Quantized
-                    local PeakAlpha = 0.085 * (1 - BurstT)
+                    local PeakAlpha = 0.10 * (1 - BurstT)
                     SweepGradient.Transparency = NumberSequence.new({
                         NumberSequenceKeypoint.new(0, 1),
+                        NumberSequenceKeypoint.new(0.60, 1),
                         NumberSequenceKeypoint.new(0.85, 1 - PeakAlpha),
                         NumberSequenceKeypoint.new(1, 1),
                     })
@@ -16767,6 +17085,9 @@ function Library:CreateWindow(WindowInfo)
             else
                 SweepBand.Visible = false
                 SweepLine.Visible = false
+                if DiagSheen then
+                    DiagSheen.Visible = false
+                end
             end
         end
 
@@ -16778,10 +17099,20 @@ function Library:CreateWindow(WindowInfo)
             local Y = Node.BY + math.cos(t * Node.Speed * 0.83 + Node.Phase * 1.7) * Node.AmpY
             Node.X = X
             Node.Y = Y
-            local Act = SplashSmooth((P - Node.Threshold) / 0.06)
+            local PopRaw = SplashClamp((P - Node.Threshold) / 0.10, 0, 1)
+            local Act = SplashSmooth(PopRaw)
+            local Pop = SplashEaseOutBack(PopRaw)
             local Twinkle = 0.62 + 0.38 * math.sin(t * Node.TwSpeed * 2.1 + Node.TwPhase)
-            local Alpha = SplashClamp(0.42 + Act * 0.48 * Twinkle, 0, 1)
-            local Radius = Node.Size * (0.88 + Act * 0.24)
+            --// Dormant stars are barely-there specks (0.06), so the sweep reveal
+            --// actually reads; dim the field behind the header/progress bands
+            local Alpha = SplashClamp(0.06 + Act * (0.88 * Twinkle), 0, 1)
+            if Y < 118 and X < 700 then
+                Alpha *= 0.55
+            end
+            if Y > 158 and Y < 206 then
+                Alpha *= 0.75
+            end
+            local Radius = Node.Size * (0.75 + 0.37 * Pop)
             if Node.Frame then
                 Node.Frame.Position = UDim2.fromOffset(X, Y)
             end
@@ -16791,18 +17122,23 @@ function Library:CreateWindow(WindowInfo)
                 Node.Core.BackgroundTransparency = 1 - Alpha
             end
             if Node.Glow then
-                local GlowDiameter = Radius * (if Act > 0.05 then 7.0 else 4.5)
+                local GlowDiameter = Radius * (if Act > 0.05 then 8.0 else 5.0)
                 Node.Glow.Size = UDim2.fromOffset(GlowDiameter, GlowDiameter)
-                Node.Glow.BackgroundTransparency = 1 - SplashClamp(0.10 * Alpha, 0, 1)
+                Node.Glow.BackgroundTransparency = 1 - SplashClamp(0.06 * Alpha, 0, 1)
+            end
+            if Node.GlowMid then
+                local MidDiameter = Radius * (if Act > 0.05 then 5.0 else 3.5)
+                Node.GlowMid.Size = UDim2.fromOffset(MidDiameter, MidDiameter)
+                Node.GlowMid.BackgroundTransparency = 1 - SplashClamp(0.10 * Alpha, 0, 1)
             end
             if Node.GlowInner then
-                local InnerDiameter = Radius * (if Act > 0.05 then 3.8 else 2.8)
+                local InnerDiameter = Radius * (if Act > 0.05 then 3.2 else 2.6)
                 Node.GlowInner.Size = UDim2.fromOffset(InnerDiameter, InnerDiameter)
-                Node.GlowInner.BackgroundTransparency = 1 - SplashClamp(0.20 * Alpha, 0, 1)
+                Node.GlowInner.BackgroundTransparency = 1 - SplashClamp(0.17 * Alpha, 0, 1)
             end
             if Node.Big and Node.FlareH and Node.FlareV then
-                local FlareAlpha = SplashClamp(0.16 * Act * Twinkle, 0, 1)
-                local FlareLength = Radius * 4.2 * (0.6 + 0.4 * Twinkle)
+                local FlareAlpha = SplashClamp(0.22 * Act * Twinkle, 0, 1)
+                local FlareLength = Radius * 4.6 * (0.6 + 0.4 * Twinkle)
                 Node.FlareH.Visible = Act > 0.01
                 Node.FlareV.Visible = Act > 0.01
                 Node.FlareH.Size = UDim2.fromOffset(FlareLength * 2, 1)
@@ -16816,10 +17152,10 @@ function Library:CreateWindow(WindowInfo)
                         Node.RingStart = t
                     end
                     local Age = t - Node.RingStart
-                    if Age >= 0 and Age < 0.4 then
-                        local RingK = SplashSmooth(Age / 0.4)
-                        local Diameter = 10 + 24 * RingK
-                        local RingAlpha = 0.45 * (1 - RingK)
+                    if Age >= 0 and Age < 0.55 then
+                        local RingK = SplashSmooth(Age / 0.55)
+                        local Diameter = 8 + 30 * RingK
+                        local RingAlpha = 0.50 * (1 - RingK)
                         Node.Ring.Visible = true
                         Node.Ring.Size = UDim2.fromOffset(Diameter, Diameter)
                         if Node.RingStroke then
@@ -16844,11 +17180,12 @@ function Library:CreateWindow(WindowInfo)
                 local DY = B.Y - A.Y
                 local Length = math.sqrt(DX * DX + DY * DY)
                 local Active = SplashSmooth((P - Edge.Threshold) / 0.045)
-                local FadeBase = 0.055 + 0.03 * math.sin(t * 0.8 + Edge.TwPhase)
                 local Twinkle = 0.82 + 0.18 * math.sin(t * Edge.TwSpeed + Edge.TwPhase)
-                local Alpha = SplashClamp(FadeBase + Active * (0.34 * Twinkle), 0, 1)
+                --// Near-invisible dormant links: the network visibly grows with
+                --// the sweep instead of being pre-drawn across the whole panel
+                local Alpha = SplashClamp(0.012 + Active * (0.38 * Twinkle), 0, 1)
                 Link.Position = UDim2.fromOffset((A.X + B.X) * 0.5, (A.Y + B.Y) * 0.5)
-                Link.Size = UDim2.fromOffset(math.max(Length, 0.1), if Active > 0.6 then 1.15 else 0.9)
+                Link.Size = UDim2.fromOffset(math.max(Length, 0.1), if Active > 0.6 then 1.15 else 0.7)
                 Link.Rotation = math.deg(math.atan2(DY, DX))
                 Link.BackgroundTransparency = 1 - Alpha
             end
@@ -16881,7 +17218,7 @@ function Library:CreateWindow(WindowInfo)
                     CreatePulseVisuals(Pulse)
                     table.insert(SplashPulses, Pulse)
                 end
-                SplashNextPulse = t + 0.22 + SplashPulseRng() * 0.35
+                SplashNextPulse = t + 0.30 + SplashPulseRng() * 0.35
             end
         end
 
@@ -16914,9 +17251,13 @@ function Library:CreateWindow(WindowInfo)
                         Pulse.Trail.Rotation = math.deg(math.atan2(DY, DX))
                         Pulse.Trail.BackgroundTransparency = 1 - SplashClamp(0.55 * HeadAlpha, 0, 1)
                     end
+                    if Pulse.GlowOuter then
+                        Pulse.GlowOuter.Position = UDim2.fromOffset(PX, PY)
+                        Pulse.GlowOuter.BackgroundTransparency = 1 - SplashClamp(0.10 * HeadAlpha, 0, 1)
+                    end
                     if Pulse.Glow then
                         Pulse.Glow.Position = UDim2.fromOffset(PX, PY)
-                        Pulse.Glow.BackgroundTransparency = 1 - SplashClamp(0.35 * HeadAlpha, 0, 1)
+                        Pulse.Glow.BackgroundTransparency = 1 - SplashClamp(0.26 * HeadAlpha, 0, 1)
                     end
                     if Pulse.Head then
                         Pulse.Head.Position = UDim2.fromOffset(PX, PY)
